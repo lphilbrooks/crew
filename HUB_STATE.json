@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "project": "crew",
+  "status": "active",
+  "now": "Source updated to 1.7.0 on 13 November with current Codex model routes. Changes belong in skills-dev and deploy through chezmoi.",
+  "next": "Verify publishing consistency and address runner issues only in a scoped development task.",
+  "updated_at": "2026-11-14T18:27:27Z",
+  "task_authority": "hub",
+  "sources": {
+    "skills/crew/SKILL.md": "d5b8b3bece6bb667ca1f0d8d1bcec5c066d763e4506853c11ab21eb11fefa0b8"
+  }
+}

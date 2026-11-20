@@ -1,0 +1,5 @@
+key: crew
+name: Crew Skill
+area: personal
+kind: code
+on_answer: next-session
