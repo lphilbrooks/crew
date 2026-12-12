@@ -17,7 +17,7 @@ compatibility: >-
   installed and signed in, or an API key for a provider such as OpenRouter, with network access. Runs on Windows, macOS and Linux. Callable from Claude Code,
   Codex or any agent that loads SKILL.md skills and can run shell commands.
 metadata:
-  version: "1.9.0"
+  version: "1.10.0"
 ---
 
 # crew
@@ -75,39 +75,46 @@ the real setup.
 
 ### Naming a model
 
-When the user names a model ("use gemini flash, medium effort"), pass it with `--agent`:
-`--agent gemini-flash@medium`, or `--agent "gemini flash" --effort medium`. Plain names work too
-(`gemini` or `flash` for Hydrogen, `codex`, `gemini carbon`, `opus via agy`). A named model is always used, even from your own vendor.
+When the user names a model ("use gemini carbon, medium effort"), pass it with `--agent`:
+`--agent carbon@medium`, or `--agent "gemini carbon" --effort medium`. Plain names work too
+(`gemini` or `flash` for Hydrogen, `codex`, `opus via agy`). A named model is always used, even from your own vendor.
+
+Family names (`sol`, `astra`, `opus`, `fable`, `carbon`, ...) always mean the newest version, so
+you never need to look a model up: `crew.py roles` and each run print the exact model. When the user
+names an exact version, pass the id as it is (`--agent gpt-6.2-sol`, `gpt-6.2-sol@low`,
+`gemini-4-neon-high`, `claude-fable-5-1`); crew knows which CLI runs it.
 
 | Name | CLI | Efforts (default first) | Good for |
 |---|---|---|---|
-| `hydrogen` | agy | medium, low, high, xhigh | Gemini 4 Hydrogen (succeeded 3.8 Flash): fast research with Google Search, light builds |
-| `neon` | agy | high, low, medium, xhigh | Gemini 4 Neon (Nov 2026), between Hydrogen and Carbon: coding, reasoning, reviews; paid Pro and Ultra |
-| `carbon` | agy | high, low, medium | Gemini 4 Carbon, Google's strongest: hardest reasoning and reviews; in agy on Google AI Ultra and Enterprise plans |
+| `hydrogen` | agy | medium, low, high, xhigh | newest Gemini Hydrogen (now 4; succeeded Flash): fast research with Google Search, light builds |
+| `neon` | agy | high, low, medium, xhigh | newest Gemini Neon (now 4), between Hydrogen and Carbon: coding, reasoning, reviews; paid Pro and Ultra |
+| `carbon` | agy | high, low, medium | newest Gemini Carbon (now 4), Google's strongest: hardest reasoning and reviews; in agy on Google AI Ultra and Enterprise plans |
 | `carbon-api` | api | high, low, medium | Gemini 4 Carbon through the Gemini API (paid `GEMINI_API_KEY`), read-only, no tools |
-| `agy-opus`, `agy-sonnet` | agy | high, low, medium | Claude through agy: saves the Claude plan, but it is still Claude |
-| `sol` | codex | high, low, medium, xhigh, max, ultra | GPT-6.2 Sol (Dec 2026): reviews and harder builds |
-| `astra` | codex | high, low, medium, xhigh, max, ultra, persistent | GPT-6.3 Astra, OpenAI's most capable: frontier reasoning, slower and dearer (codex 0.177+) |
+| `agy-opus`, `agy-sonnet` | agy | high, low, medium | newest Claude Opus or Sonnet through agy: saves the Claude plan, but it is still Claude |
+| `sol` | codex | high, low, medium, xhigh, max, ultra | newest Sol (now GPT-6.2): reviews and harder builds |
+| `astra` | codex | high, low, medium, xhigh, max, ultra, persistent | newest Astra (now GPT-6.3), OpenAI's most capable: frontier reasoning, slower and dearer |
 | `sol-6.1`, `astra-6.2`, `astra-6` | codex | high, low, medium, xhigh, max, ultra | previous Sol and Astra models |
-| `terra` | codex | medium, low, high, xhigh, max, ultra | GPT-6.1 Terra (Oct 2026), the mid tier: about 3x faster than Sol; light builds |
-| `luna` | codex | medium, low, high, xhigh, max | GPT-6 Luna: fastest, cheapest; lookups and summaries |
+| `terra` | codex | medium, low, high, xhigh, max, ultra | newest Terra (now GPT-6.1), the mid tier: about 3x faster than Sol; light builds |
+| `luna` | codex | medium, low, high, xhigh, max | newest Luna (now GPT-6): fastest, cheapest; lookups and summaries |
 | `sol-6` | codex | high, low, medium, xhigh, max, ultra | GPT-6 Sol, older |
 | `sol-5.6` | codex | high, low, medium, xhigh, max, ultra | GPT-5.6 Sol, older; retires 23 Dec 2026 |
 | `terra-5.6` | codex | medium, low, high, xhigh, max, ultra | GPT-5.6 Terra, older; retires 23 Dec 2026 |
 | `luna-5.6` | codex | medium, low, high, xhigh, max | GPT-5.6 Luna, older |
-| `opus`, `sonnet`, `fable`, `fable-5.1` | claude | high, low, medium, xhigh, max | Claude models; `fable` is Fable 5.2 (Nov 2026), `fable-5.1` the previous one |
-| `haiku` | claude | medium, low, high, xhigh, max | cheap Claude research and summaries |
+| `opus`, `sonnet`, `fable`, `fable-5.1` | claude | high, low, medium, xhigh, max | newest Claude Opus, Sonnet and Fable (now 5.5, 5.5 and 5.2); `fable-5.1` the previous Fable |
+| `haiku` | claude | medium, low, high, xhigh, max | newest Claude Haiku: cheap research and summaries |
 
 `ultra` lets Codex hand parts of the task to its own sub-agents, and `persistent` (6.3 Astra only)
 is slower still: both are costly, so use them only when the user asks. An effort the model doesn't take is refused with the list it does take. Any other model id works
 as `backend:model[@effort]`, e.g. `agy:gemini-4-hydrogen-high`. `crew.py models` prints this
 list, other names it understands, and which models the installed CLIs offer or lack.
 
-crew checks this list against what the CLIs offer: codex's own model cache, and `agy models`
-asked again once a day (`model_refresh_hours`). A role skips a model its CLI has dropped, and a
-model codex marks as retiring runs as the successor codex names; the run's note says so. When
-agy's list changes, crew prints what was added or removed. A new model still needs a catalogue
-entry (or a `backend:model` spec) before it can be used by name.
+How crew keeps this current, without slowing a run: family names follow the newest version in
+each CLI's own model list (codex's cache; `agy models`), with models.dev as the fallback where a
+CLI has no list (always for Claude). The lists are cached; once a day a background process
+refreshes them, so a run only reads files. Codex names only move on once crew has seen that the
+codex CLI is new enough to run them. A role skips a model its CLI has dropped, and a model codex
+marks as retiring runs as its named successor; the run's note says so. Only a brand-new family
+needs a catalogue entry, and its exact id works meanwhile.
 
 ### Choose the scope every time
 

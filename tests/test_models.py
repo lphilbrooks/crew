@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -44,7 +45,7 @@ class Naming(unittest.TestCase):
             "hydrogen@xhigh": "agy:gemini-4-hydrogen-xhigh",
             "gemini hydrogen low": "agy:gemini-4-hydrogen-low",
             "carbon": "agy:gemini-4-carbon-high",
-            "gemini 4 carbon medium": "agy:gemini-4-carbon-medium",
+            "gemini carbon medium": "agy:gemini-4-carbon-medium",
             "carbon via api": "api:gemini/gemini-4-carbon@high",
             "opus via agy": "agy:claude-opus-5-5-high",
             "codex": "codex:gpt-6.2-sol@high",
@@ -187,7 +188,8 @@ class ModelsCommand(unittest.TestCase):
                    ("gemini-4-hydrogen-medium", "gemini-4-neon", "gemini-4-carbon-high")]
         tmp = tempfile.TemporaryDirectory()
         saved = (crew.backend_cmd, crew.agy_models, crew.codex_models, crew.load_config, crew.opencode_models,
-                 crew.MODELS_LIVE, crew.in_sandbox)
+                 crew.MODELS_LIVE, crew.in_sandbox, crew.fetch_models_dev)
+        crew.fetch_models_dev = lambda cfg: None
         crew.opencode_models = lambda cfg: None
         crew.backend_cmd = lambda cfg, b: [b] if b == "agy" else None
         crew.agy_models = lambda cfg: offered
@@ -201,7 +203,7 @@ class ModelsCommand(unittest.TestCase):
                 crew.cmd_models(types.SimpleNamespace(offline=False))
         finally:
             (crew.backend_cmd, crew.agy_models, crew.codex_models, crew.load_config, crew.opencode_models,
-             crew.MODELS_LIVE, crew.in_sandbox) = saved
+             crew.MODELS_LIVE, crew.in_sandbox, crew.fetch_models_dev) = saved
             tmp.cleanup()
         text = out.getvalue()
         self.assertIn("neon (gemini-4-neon-{effort}) is not offered by your agy; it offers gemini-4-neon", text)
@@ -212,22 +214,46 @@ class ModelsCommand(unittest.TestCase):
 
 
 class LiveModels(unittest.TestCase):
-    """The model lists the CLIs offer now: cached, refreshed, never replaced by a failed answer."""
+    """The model lists the CLIs offer: read from files, refreshed in the background, never replaced
+    by a failed answer; and model names that follow the newest version."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
-        self.saved = (crew.backend_cmd, crew.agy_models, crew.MODELS_LIVE, crew.in_sandbox, crew.codex_home)
+        self.saved = (crew.backend_cmd, crew.agy_models, crew.MODELS_LIVE, crew.in_sandbox, crew.codex_home,
+                      crew.refresh_in_background, crew.subprocess.run)
         crew.backend_cmd = lambda cfg, b: [b]
         crew.MODELS_LIVE = base / "models-live.json"
         crew.in_sandbox = lambda: None
         crew.codex_home = lambda: base / "codex"
+        self.background = 0
+
+        def bg():
+            self.background += 1
+        crew.refresh_in_background = bg
+        self.saved_fetch = crew.fetch_models_dev
+        crew.fetch_models_dev = lambda cfg: None
+        real_run = self.saved[6]
+
+        def fake_run(cmd, *a, **kw):  # `codex --version` during a refresh
+            if cmd[:1] == ["codex"] and cmd[-1:] == ["--version"]:
+                return types.SimpleNamespace(returncode=0, stdout=f"codex-cli {self.codex_cli}".encode(), stderr=b"")
+            return real_run(cmd, *a, **kw)
+        crew.subprocess.run = fake_run
+        self.codex_cli = "0.177.3"
         (base / "codex").mkdir()
-        (base / "codex" / "models_cache.json").write_text(json.dumps({"models": [
+        (base / "codex" / "models_cache.json").write_text(json.dumps({"client_version": "0.177.3", "models": [
+            {"slug": "gpt-6.3-sol", "visibility": "list", "default_reasoning_level": "low",
+             "supported_reasoning_levels": [{"effort": e} for e in ("low", "medium", "high", "xhigh")]},
             {"slug": "gpt-6.2-sol", "visibility": "list"},
-            {"slug": "gpt-5.6-sol", "visibility": "hide", "upgrade": {"model": "gpt-6.2-sol"}}]}))
+            {"slug": "gpt-6.10-luna", "visibility": "list", "supported_reasoning_levels": ["low", "medium"]},
+            {"slug": "gpt-6.9-luna", "visibility": "list"},
+            {"slug": "gpt-7.0-sol-preview", "visibility": "list"},
+            {"slug": "gpt-9-sol", "visibility": "hide"},
+            {"slug": "gpt-5.6-sol", "visibility": "hide", "upgrade": {"model": "gpt-6.3-sol"}}]}))
         self.calls = 0
-        self.answer = [{"slug": "gemini-4-hydrogen-medium"}, {"slug": "gemini-4-carbon-high"}]
+        self.answer = [{"slug": s} for s in ("gemini-4-hydrogen-medium", "gemini-4-carbon-high", "gemini-4-carbon-low",
+                                             "gemini-5-carbon-medium", "gemini-5-carbon-xhigh", "gemini-6-carbon")]
 
         def agy(cfg):
             self.calls += 1
@@ -236,36 +262,102 @@ class LiveModels(unittest.TestCase):
         self.cfg = dict(CFG, model_refresh_hours=24)
 
     def tearDown(self):
-        crew.backend_cmd, crew.agy_models, crew.MODELS_LIVE, crew.in_sandbox, crew.codex_home = self.saved
+        (crew.backend_cmd, crew.agy_models, crew.MODELS_LIVE, crew.in_sandbox, crew.codex_home,
+         crew.refresh_in_background, crew.subprocess.run) = self.saved
+        crew.fetch_models_dev = self.saved_fetch
         self.tmp.cleanup()
 
-    def test_cached_for_a_day(self):
-        self.assertEqual(crew.live_models(self.cfg)["agy"], {"gemini-4-hydrogen-medium", "gemini-4-carbon-high"})
-        crew.live_models(self.cfg)
-        self.assertEqual(self.calls, 1)
+    def test_runs_never_wait_for_a_refresh(self):
+        self.assertNotIn("agy", crew.live_models(self.cfg))
+        self.assertEqual((self.calls, self.background), (0, 1))
         crew.live_models(self.cfg, refresh=True, quiet=True)
-        self.assertEqual(self.calls, 2)
+        self.assertEqual(self.calls, 1)
+        self.assertIn("gemini-5-carbon-medium", crew.live_models(self.cfg)["agy"])
+        self.assertEqual((self.calls, self.background), (1, 1))  # fresh now: no more refreshes
 
     def test_failed_or_sandboxed_answer_keeps_the_list(self):
-        crew.live_models(self.cfg)
+        crew.live_models(self.cfg, refresh=True, quiet=True)
         self.answer = []
         self.assertIn("agy", crew.live_models(self.cfg, refresh=True))
         crew.in_sandbox = lambda: "Claude Code's sandbox"
         self.answer = [{"slug": "other"}]
-        self.assertEqual(crew.live_models(self.cfg, refresh=True)["agy"],
-                         {"gemini-4-hydrogen-medium", "gemini-4-carbon-high"})
+        self.assertIn("gemini-5-carbon-medium", crew.live_models(self.cfg, refresh=True)["agy"])
 
     def test_off_when_refresh_hours_is_zero(self):
         self.assertEqual(crew.live_models(CFG), {})
-        self.assertEqual(self.calls, 0)
+        self.assertEqual(crew.catalogue(CFG)["sol"]["model"], CFG["models"]["sol"]["model"])
+        self.assertEqual((self.calls, self.background), (0, 0))
+
+    def spec(self, ref):
+        return crew.spec_str(crew.expand_agent(self.cfg, ref)[0])
+
+    def test_names_follow_the_newest_version(self):
+        crew.live_models(self.cfg, refresh=True, quiet=True)
+        self.assertEqual(self.spec("sol"), "codex:gpt-6.3-sol@high")  # crew's default effort kept
+        self.assertEqual(self.spec("sol@xhigh"), "codex:gpt-6.3-sol@xhigh")
+        with self.assertRaises(crew.CrewError):
+            crew.expand_agent(self.cfg, "sol@ultra")  # efforts come from codex's list for 6.3
+        self.assertEqual(self.spec("luna"), "codex:gpt-6.10-luna@medium")  # 6.10 > 6.9; hidden gpt-9 ignored
+        self.assertEqual(self.spec("codex-strong"), "codex:gpt-6.3-sol@high")
+        self.assertEqual(self.spec("carbon"), "agy:gemini-5-carbon-medium")  # high not offered for 5
+        self.assertEqual(self.spec("carbon@xhigh"), "agy:gemini-5-carbon-xhigh")
+        self.assertEqual(crew.catalogue(self.cfg)["carbon"]["pinned"], "gemini-4-carbon-{effort}")
+        self.assertEqual(self.spec("hydrogen"), "agy:gemini-4-hydrogen-medium")
+        self.assertEqual(self.spec("neon"), "agy:gemini-4-neon-high")  # nothing offered: pinned model kept
+
+    def test_older_codex_cli_keeps_pinned_models(self):
+        self.codex_cli = "0.163.0"
+        crew.live_models(self.cfg, refresh=True, quiet=True)
+        self.assertEqual(self.spec("sol"), "codex:gpt-6.2-sol@high")
+        self.assertEqual(self.spec("carbon"), "agy:gemini-5-carbon-medium")  # agy still follows
+        self.assertIn("older", crew.catalogue(self.cfg)["sol"]["held"])
+        self.codex_cli = "0.177.1"  # same release, older patch: follows
+        crew.live_models(self.cfg, refresh=True, quiet=True)
+        self.assertEqual(self.spec("sol"), "codex:gpt-6.3-sol@high")
+
+    def test_exact_ids_work_as_names(self):
+        crew.live_models(self.cfg, refresh=True, quiet=True)
+        self.assertEqual(self.spec("gpt-6.2-sol"), "codex:gpt-6.2-sol@high")
+        self.assertEqual(self.spec("gpt-6.2-sol@low"), "codex:gpt-6.2-sol@low")
+        self.assertEqual(self.spec("gpt-7.0-sol-preview"), "codex:gpt-7.0-sol-preview")
+        self.assertEqual(self.spec("gemini-4-carbon-low"), "agy:gemini-4-carbon-low")
+        self.assertEqual(self.spec("gemini-5-carbon@xhigh"), "agy:gemini-5-carbon-xhigh")
+        self.assertEqual(self.spec("gemini-5-carbon"), "agy:gemini-5-carbon-medium")
+        with self.assertRaises(crew.CrewError):
+            crew.expand_agent(self.cfg, "gemini-5-carbon@low")
+        self.assertEqual(self.spec("claude-fable-5-9"), "claude:claude-fable-5-9@high")
+        with self.assertRaises(crew.CrewError):
+            crew.expand_agent(self.cfg, "gpt-99-made-up")
+
+    def test_models_dev_is_the_fallback_where_a_cli_gives_no_list(self):
+        crew.fetch_models_dev = lambda cfg: {"claude": ["claude-fable-5-2", "claude-fable-5-3", "claude-opus-5-5"],
+                                              "codex": ["gpt-9-sol"], "agy": ["gemini-7-neon"]}
+        try:
+            crew.live_models(self.cfg, refresh=True, quiet=True)
+        finally:
+            crew.fetch_models_dev = self.saved_fetch
+        self.assertEqual(self.spec("fable"), "claude:claude-fable-5-3@high")  # claude: models.dev only
+        self.assertEqual(self.spec("claude-frontier"), "claude:claude-fable-5-3@high")
+        self.assertEqual(self.spec("claude-fable-5-2"), "claude:claude-fable-5-2@high")  # exact id, family effort
+        self.assertEqual(self.spec("opus"), "claude:claude-opus-5-5@high")
+        self.assertEqual(self.spec("sol"), "codex:gpt-6.3-sol@high")  # codex's own list wins
+        self.assertEqual(self.spec("neon"), "agy:gemini-4-neon-high")  # agy's own list wins: no neon there
+        self.assertEqual(crew.catalogue(self.cfg)["fable"]["source"], "models.dev")
+        # Without agy's own list, agy names fall back to models.dev too.
+        crew.MODELS_LIVE.write_text(json.dumps({"lists": {"models.dev": {"agy": ["gemini-7-neon"]}}}))
+        self.assertEqual(self.spec("neon"), "agy:gemini-7-neon-high")
+        # models.dev never makes a model count as no longer offered.
+        spec, _, note = crew.choose_agent(self.cfg, "agy:gemini-4-neon-high", explicit=True)
+        self.assertEqual((spec["model"], note), ("gemini-4-neon-high", None))
 
     def test_routing_skips_dropped_models_and_follows_successors(self):
+        crew.live_models(self.cfg, refresh=True, quiet=True)
         ref = ["agy:gemini-4-argon-high", "agy:gemini-4-carbon-high"]
         spec, _, note = crew.choose_agent(self.cfg, ref)
         self.assertEqual(crew.spec_str(spec), "agy:gemini-4-carbon-high")
         self.assertIn("no longer offered", note)
         spec, _, note = crew.choose_agent(self.cfg, "codex:gpt-5.6-sol@high", explicit=True)
-        self.assertEqual(crew.spec_str(spec), "codex:gpt-6.2-sol@high")
+        self.assertEqual(crew.spec_str(spec), "codex:gpt-6.3-sol@high")
         self.assertIn("successor", note)
         # When nothing is offered, the first candidate still runs rather than failing outright.
         spec, _, note = crew.choose_agent(self.cfg, "agy:gemini-9-made-up-high", explicit=True)

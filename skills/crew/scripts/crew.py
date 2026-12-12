@@ -228,7 +228,9 @@ def expand_agent(cfg: dict, ref, _seen=()) -> list:
     agents = cfg.get("agents") or {}
     if ref in agents and ref not in _seen:
         return expand_agent(cfg, agents[ref], _seen + (ref,))
-    spec = catalogue_spec(cfg, ref)
+    # An exact id a CLI offers beats a name ("gemini-4-carbon-low" is that model, not the newest
+    # Carbon); a bare claude id is only tried after the names, which carry crew's default effort.
+    spec = id_spec(cfg, ref) or catalogue_spec(cfg, ref) or id_spec(cfg, ref, claude=True)
     if spec:
         return [spec]
     raise CrewError(
@@ -246,7 +248,10 @@ def norm_name(text) -> str:
 
 
 def catalogue(cfg: dict) -> dict:
-    return {k: v for k, v in (cfg.get("models") or {}).items() if isinstance(v, dict) and v.get("backend")}
+    """Models by name. An entry with "follow" (e.g. "gpt-{version}-sol") resolves to the newest
+    matching model its CLI offers, from the cached lists; see followed_catalogue."""
+    base = {k: v for k, v in (cfg.get("models") or {}).items() if isinstance(v, dict) and v.get("backend")}
+    return followed_catalogue(cfg, base)
 
 
 def find_model(cfg: dict, name: str):
@@ -599,11 +604,26 @@ def codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
 
 
+_JSON_MEMO = {}
+
+
+def read_json_cached(path: Path):
+    """read_json, parsed once per process until the file changes (model lists are read on every
+    name lookup). Callers must not modify the result."""
+    st = path.stat()  # OSError for a missing file, as read_json
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _JSON_MEMO:
+        if len(_JSON_MEMO) > 16:
+            _JSON_MEMO.clear()
+        _JSON_MEMO[key] = read_json(path)
+    return _JSON_MEMO[key]
+
+
 def codex_models(hidden: bool = False):
     """Models listed in codex's local cache, or None if the cache is missing. Codex refreshes the
     cache itself. `hidden` adds models codex still runs but no longer lists (retiring ones)."""
     try:
-        data = read_json(codex_home() / "models_cache.json")
+        data = read_json_cached(codex_home() / "models_cache.json")
     except (OSError, ValueError):
         return None
     return [m for m in data.get("models") or []
@@ -624,7 +644,7 @@ def codex_cli_behind(version_line: str):
     except (OSError, ValueError):
         return None
     cli, wrote = _version(version_line), _version(str(cache.get("client_version") or ""))
-    if cli and wrote and cli < wrote:
+    if cli and wrote and cli[:2] < wrote[:2]:
         return (f"this codex is {'.'.join(map(str, cli))}, but its model list came from codex "
                 f"{'.'.join(map(str, wrote))}; newer models in it may be refused. Update codex "
                 "(npm i -g @openai/codex@latest)")
@@ -658,50 +678,301 @@ SANDBOX_HINT = ("crew is running inside {box}, which hides the agents' logins an
 MODELS_LIVE = CREW_HOME / "models-live.json"
 
 
+def _read_live_cache() -> dict:
+    try:
+        cache = dict(read_json_cached(MODELS_LIVE))
+    except (OSError, ValueError):
+        return {}
+    return cache if isinstance(cache, dict) else {}
+
+
+def cached_lists(cfg: dict) -> dict:
+    """Model ids each CLI offers, as {backend: set}, from files only: codex's own model cache and
+    crew's copy of `agy models`. Never runs a CLI or waits on the network. {} when
+    model_refresh_hours is 0 (checks off)."""
+    if float(cfg.get("model_refresh_hours", 24) or 0) <= 0:
+        return {}
+    out = {}
+    cm = codex_models(hidden=True)
+    if cm:
+        out["codex"] = {str(m["slug"]) for m in cm if m.get("slug")}
+    lists = _read_live_cache().get("lists")
+    if isinstance(lists, dict) and isinstance(lists.get("agy"), list) and lists["agy"]:
+        out["agy"] = set(lists["agy"])
+    return out
+
+
 def live_models(cfg: dict, refresh: bool = False, quiet: bool = False) -> dict:
     """Model ids each CLI offers now, as {backend: set}, for the backends that can say.
 
     codex's list is its own cache (codex keeps it current). `agy models` is slow, so its answer is
-    kept in ~/.crew/models-live.json and asked again once it is older than model_refresh_hours
-    (default 24; 0 turns the check off). An empty or failed answer, or one asked from inside a
-    sandbox, never replaces a good list. A changed list is reported once, on stderr."""
+    kept in ~/.crew/models-live.json. With refresh (doctor, models) it is asked now; otherwise, once
+    the copy is older than model_refresh_hours (default 24; 0 turns the checks off), a detached
+    background process asks and the current copy is used, so a run never waits. An empty or failed
+    answer, or one asked from inside a sandbox, never replaces a good list."""
     hours = float(cfg.get("model_refresh_hours", 24) or 0)
     if hours <= 0:
         return {}
-    out = {}
-    cm = codex_models(hidden=True)
-    if cm and backend_cmd(cfg, "codex"):
-        out["codex"] = {str(m["slug"]) for m in cm if m.get("slug")}
-    try:
-        cache = read_json(MODELS_LIVE)
-    except (OSError, ValueError):
-        cache = {}
-    cache = cache if isinstance(cache, dict) else {}
-    lists = cache.get("lists") if isinstance(cache.get("lists"), dict) else {}
-    fetched = cache.get("fetched") if isinstance(cache.get("fetched"), dict) else {}
+    if not in_sandbox():
+        if refresh:
+            refresh_model_lists(cfg, quiet)
+        elif time.time() - (_num((_read_live_cache().get("fetched") or {}).get("agy")) or 0) > hours * 3600:
+            refresh_in_background()
+    return cached_lists(cfg)
+
+
+def refresh_model_lists(cfg: dict, quiet: bool = False) -> None:
+    """Ask agy for its models and record the codex CLI's version; save both in models-live.json.
+    A changed agy list is reported once, on stderr."""
+    cache = _read_live_cache()
+    lists = dict(cache["lists"]) if isinstance(cache.get("lists"), dict) else {}  # copies: the read is shared
+    fetched = dict(cache["fetched"]) if isinstance(cache.get("fetched"), dict) else {}
+    changed = False
     if backend_cmd(cfg, "agy"):
-        age = time.time() - (_num(fetched.get("agy")) or 0)
-        if (refresh or age > hours * 3600) and not in_sandbox():
-            am = agy_models(cfg)
-            if am:
-                new = sorted(m["slug"] for m in am)
-                old = lists.get("agy")
-                if isinstance(old, list) and old != new and not quiet:
-                    added, gone = sorted(set(new) - set(old)), sorted(set(old) - set(new))
-                    print("crew: agy's model list changed"
-                          + (f"; new: {', '.join(added)}" if added else "")
-                          + (f"; gone: {', '.join(gone)}" if gone else "")
-                          + ". Roles skip models agy no longer offers; `crew.py models` shows the rest.",
-                          file=sys.stderr)
-                lists["agy"], fetched["agy"] = new, time.time()
-                try:
-                    MODELS_LIVE.parent.mkdir(parents=True, exist_ok=True)
-                    write_json(MODELS_LIVE, {"lists": lists, "fetched": fetched})
-                except OSError:
-                    pass  # advisory, like quota
-        if isinstance(lists.get("agy"), list) and lists["agy"]:
-            out["agy"] = set(lists["agy"])
+        am = agy_models(cfg)
+        if am:
+            new = sorted(m["slug"] for m in am)
+            old = lists.get("agy")
+            if isinstance(old, list) and old != new and not quiet:
+                added, gone = sorted(set(new) - set(old)), sorted(set(old) - set(new))
+                print("crew: agy's model list changed"
+                      + (f"; new: {', '.join(added)}" if added else "")
+                      + (f"; gone: {', '.join(gone)}" if gone else "")
+                      + ". Model names follow the newest versions; `crew.py models` shows the rest.",
+                      file=sys.stderr)
+            lists["agy"], fetched["agy"], changed = new, time.time(), True
+    md = fetch_models_dev(cfg)
+    if md:
+        lists["models.dev"], fetched["models.dev"], changed = md, time.time(), True
+    cmd = backend_cmd(cfg, "codex")
+    if cmd:
+        try:
+            r = subprocess.run(cmd + ["--version"], capture_output=True, timeout=60)
+            version = _version((r.stdout + r.stderr).decode("utf-8", "replace"))
+        except (OSError, subprocess.TimeoutExpired):
+            version = None
+        if version:
+            cache["codex_cli"], changed = ".".join(map(str, version)), True
+    if changed:
+        cache.update(lists=lists, fetched=fetched)
+        try:
+            MODELS_LIVE.parent.mkdir(parents=True, exist_ok=True)
+            write_json(MODELS_LIVE, cache)
+        except OSError:
+            pass  # advisory, like quota
+
+
+MODELS_DEV_URL = "https://models.dev/api.json"
+# models.dev provider -> the crew backend whose names it can stand in for.
+MODELS_DEV_PROVIDERS = {"anthropic": "claude", "openai": "codex", "google": "agy"}
+
+
+def fetch_models_dev(cfg: dict):
+    """{backend: [ids]} from models.dev (the public catalogue OpenCode uses), without deprecated
+    and '-latest' ids, or None if it can't be read. models_dev_url in config overrides the URL;
+    an empty value turns it off."""
+    url = cfg.get("models_dev_url", MODELS_DEV_URL)
+    if not url:
+        return None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "crew"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        return None
+    out = {}
+    for provider, backend in MODELS_DEV_PROVIDERS.items():
+        models = (data.get(provider) or {}).get("models") or {}
+        ids = sorted(k for k, m in models.items()
+                     if isinstance(m, dict) and m.get("status") != "deprecated" and "latest" not in k)
+        if ids:
+            out[backend] = ids
+    return out or None
+
+
+def reference_lists(cfg: dict) -> dict:
+    """{backend: set} from crew's cached copy of models.dev. A fallback for following model
+    versions where a CLI gives no list (claude never does); never used to decide that a CLI no
+    longer offers a model."""
+    if float(cfg.get("model_refresh_hours", 24) or 0) <= 0:
+        return {}
+    lists = _read_live_cache().get("lists")
+    md = lists.get("models.dev") if isinstance(lists, dict) else None
+    return {b: set(v) for b, v in md.items() if isinstance(v, list)} if isinstance(md, dict) else {}
+
+
+def refresh_in_background() -> None:
+    """Start `crew.py _refresh-models` detached, at most once per 15 minutes. CREW_NO_BACKGROUND=1
+    turns it off (the tests set it)."""
+    if os.environ.get("CREW_NO_BACKGROUND"):
+        return
+    marker = MODELS_LIVE.with_name("models-live.refreshing")
+    try:
+        if time.time() - marker.stat().st_mtime < 900:
+            return
+    except OSError:
+        pass
+    try:
+        MODELS_LIVE.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(now_iso(), encoding="utf-8")
+        kw = {"creationflags": 0x00000008 | 0x00000200} if IS_WIN else {"start_new_session": True}
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_refresh-models"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+    except OSError:
+        pass
+
+
+def cmd_refresh_models(args) -> int:
+    refresh_model_lists(load_config(), quiet=True)
+    return 0
+
+
+# Efforts agy writes at the end of its model ids, in order.
+AGY_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"]
+AGY_EFFORT_TAIL = re.compile(r"-(" + "|".join(AGY_EFFORTS) + r")$")
+
+
+def agy_families(ids) -> dict:
+    """{base id: [efforts]} from agy ids: gemini-4-neon-high -> gemini-4-neon: [..., high, ...].
+    An id without an effort tail gives an empty list."""
+    out = {}
+    for i in ids:
+        m = AGY_EFFORT_TAIL.search(i)
+        base, effort = (i[:m.start()], m[1]) if m else (i, None)
+        out.setdefault(base, set()).add(effort)
+    return {b: [e for e in AGY_EFFORTS if e in es] for b, es in out.items()}
+
+
+def follow_regex(pattern: str):
+    """'gpt-{version}-sol' -> regex whose group 1 is the version (6.2, 4, 5-5)."""
+    head, _, tail = pattern.partition("{version}")
+    return re.compile("^" + re.escape(head) + r"(\d+(?:[.-]\d+)*)" + re.escape(tail) + "$")
+
+
+def _vkey(text: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", text))
+
+
+_FOLLOW_MEMO = {}
+
+
+def followed_catalogue(cfg: dict, base: dict) -> dict:
+    """The catalogue with each "follow" entry moved to the newest matching model its CLI offers.
+
+    Reads cached lists only, so it costs two file reads per process. codex entries follow only
+    models codex lists (not retiring ones), and only once crew has seen that the codex CLI is at
+    least as new as the codex that wrote the list: an older CLI refuses newer models. agy entries
+    take their efforts from the ids agy offers. Without a usable list an entry keeps its pinned
+    model. A followed entry records the pinned model as "pinned"."""
+    if not any(e.get("follow") for e in base.values()):
+        return base
+    lists, ref = cached_lists(cfg), reference_lists(cfg)
+    if not lists and not ref:
+        return base
+    stamp = tuple(_mtime(f) for f in (MODELS_LIVE, codex_home() / "models_cache.json"))
+    key = (id(cfg), id(cfg.get("models")), stamp)
+    if key in _FOLLOW_MEMO:
+        return _FOLLOW_MEMO[key]
+    codex_ok = codex_list_runnable()
+    visible = {m.get("slug"): m for m in codex_models() or []} if codex_ok else {}
+    families = agy_families(lists.get("agy") or [])
+    # Fallback where a CLI gives no list: models.dev ids, which say what exists, not what this
+    # account can run. codex falls back only without a codex cache at all; agy only without a copy
+    # of `agy models` (its ids then take the entry's own efforts); claude always uses it.
+    fallback = {"codex": set() if codex_models() is not None else ref.get("codex", set()),
+                "agy": set() if families else ref.get("agy", set()) | ref.get("claude", set()),
+                "claude": ref.get("claude", set())}
+    out = {}
+    for name, entry in base.items():
+        pattern = entry.get("follow")
+        if not pattern:
+            out[name] = entry
+            continue
+        rx = follow_regex(pattern)
+        if entry["backend"] == "codex" and not codex_ok and codex_models() is not None:
+            entry = dict(entry, held="the codex CLI is older than its model list, or not checked yet")
+        elif entry["backend"] == "codex" and visible:
+            found = sorted((s for s in visible if s and rx.match(s)), key=lambda s: _vkey(rx.match(s)[1]))
+            if found:
+                m = visible[found[-1]]
+                efforts = [lv.get("effort") if isinstance(lv, dict) else lv
+                           for lv in m.get("supported_reasoning_levels") or []] or entry.get("efforts") or []
+                default = entry.get("default_effort")
+                if default not in efforts:
+                    default = m.get("default_reasoning_level") if m.get("default_reasoning_level") in efforts else efforts[0]
+                entry = dict(entry, model=found[-1], efforts=efforts, default_effort=default, pinned=entry["model"])
+        elif entry["backend"] == "agy" and families:
+            found = sorted((b for b in families if rx.match(b) and families[b]),
+                           key=lambda b: _vkey(rx.match(b)[1]))
+            if found:
+                efforts = families[found[-1]]
+                default = entry.get("default_effort")
+                if default not in efforts:
+                    default = "medium" if "medium" in efforts else efforts[0]
+                entry = dict(entry, model=found[-1] + "-{effort}", efforts=efforts, default_effort=default,
+                             pinned=entry["model"])
+        elif fallback.get(entry["backend"]):
+            found = sorted((i for i in fallback[entry["backend"]] if rx.match(i)), key=lambda i: _vkey(rx.match(i)[1]))
+            if found:
+                model = found[-1] + ("-{effort}" if "{effort}" in entry["model"] else "")
+                entry = dict(entry, model=model, pinned=entry["model"], source="models.dev")
+        out[name] = entry
+    if len(_FOLLOW_MEMO) > 32:
+        _FOLLOW_MEMO.clear()
+    _FOLLOW_MEMO[key] = out
     return out
+
+
+def _mtime(path: Path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def codex_list_runnable() -> bool:
+    """True once crew has recorded a codex CLI from the same or a later release (major.minor) as
+    the codex that wrote its model cache (the background refresh records it); a patch-level
+    difference doesn't change which models it can run. Unknown counts as no."""
+    try:
+        wrote = _version(str(read_json_cached(codex_home() / "models_cache.json").get("client_version") or ""))
+    except (OSError, ValueError):
+        return False
+    cli = _version(str(_read_live_cache().get("codex_cli") or ""))
+    return bool(cli and wrote and cli[:2] >= wrote[:2])
+
+
+def id_spec(cfg: dict, ref, claude: bool = False):
+    """A model id the CLIs offer, written bare: 'gpt-6.3-astra@high', 'gemini-4-neon-high',
+    'gemini-4-neon@low', 'claude-fable-5-2'. From the cached lists only; None if unknown."""
+    if not isinstance(ref, str):
+        return None
+    text, _, effort = ref.strip().partition("@")
+    effort = effort or None
+    lists = cached_lists(cfg)
+    if text in (lists.get("codex") or ()):
+        entries = [e for e in catalogue(cfg).values() if e["backend"] == "codex"]
+        named = (next((e for e in entries if e["model"] == text), None)  # its own name, else its family's
+                 or next((e for e in entries if e.get("follow") and follow_regex(e["follow"]).match(text)), None))
+        m = next((m for m in codex_models(hidden=True) or [] if m.get("slug") == text), {})
+        default = (named or {}).get("default_effort") or ("medium" if any(
+            (lv.get("effort") if isinstance(lv, dict) else lv) == "medium"
+            for lv in m.get("supported_reasoning_levels") or []) else m.get("default_reasoning_level"))
+        return {"backend": "codex", "model": text, "effort": effort or default}
+    agy = lists.get("agy") or set()
+    if text in agy and not effort:
+        return {"backend": "agy", "model": text, "effort": None}
+    fam = agy_families(agy).get(text)
+    if fam:
+        effort = effort or ("medium" if "medium" in fam else fam[0])
+        if effort not in fam:
+            raise CrewError(f"{text} takes effort {' | '.join(fam)}, not '{effort}'")
+        return {"backend": "agy", "model": f"{text}-{effort}", "effort": None}
+    if claude and re.match(r"^claude-[a-z]+-\d", text):
+        family = next((e for e in catalogue(cfg).values() if e["backend"] == "claude" and e.get("follow")
+                       and follow_regex(e["follow"]).match(text)), {})
+        return {"backend": "claude", "model": text, "effort": effort or family.get("default_effort")}
+    return None
 
 
 def offered_check(cfg: dict, spec: dict, offered: dict):
@@ -2492,7 +2763,12 @@ def catalogue_rows(cfg: dict) -> list:
         efforts = entry.get("efforts") or []
         shown = ", ".join(f"*{e}" if e == entry.get("default_effort") else e for e in efforts) or "-"
         model = entry["model"].replace("{effort}", "<effort>")
-        rows.append((key, entry["backend"], model, shown, entry.get("about", "")))
+        about = entry.get("about", "")
+        if entry.get("follow"):
+            why = ("" if "pinned" in entry else f"; held at the default: {entry['held']}" if entry.get("held")
+                   else "; held at the default: no model list")
+            about += f" [newest {entry['follow']}" + (" from models.dev" if entry.get("source") else "") + why + "]"
+        rows.append((key, entry["backend"], model, shown, about))
     return rows
 
 
@@ -2504,6 +2780,8 @@ def cmd_models(args) -> int:
         for model in provider_models(cfg, args.provider):
             print(f"api:{args.provider}/{model}")
         return 0
+    if not args.offline:
+        live_models(cfg, refresh=True)  # so the names below show the models they follow now
     print("Models crew knows by name. Use one as --agent <name>[@effort], e.g. --agent gemini-flash@medium,")
     print("or --agent \"gemini flash\" --effort medium. * marks the default effort.\n")
     rows = catalogue_rows(cfg)
@@ -2527,7 +2805,7 @@ def cmd_models(args) -> int:
     if cm is not None:
         offered["codex"] = {m.get("slug") for m in cm}
     upgrades = codex_upgrades()
-    am = live_models(cfg, refresh=True).get("agy")
+    am = cached_lists(cfg).get("agy")
     if am:
         offered["agy"] = am
     for backend in ("codex", "claude", "agy"):
@@ -4320,6 +4598,8 @@ def build_parser() -> argparse.ArgumentParser:
     sk.add_argument("--remove", action="store_true")
     sk.set_defaults(func=cmd_set_key)
 
+    rf = sub.add_parser("_refresh-models")  # internal: background refresh of the model lists
+    rf.set_defaults(func=cmd_refresh_models)
     ap = sub.add_parser("_api")  # internal: the api backend's request runner
     ap.add_argument("--dir", required=True)
     ap.set_defaults(func=cmd_api)

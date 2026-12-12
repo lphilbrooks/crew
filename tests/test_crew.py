@@ -18,6 +18,8 @@ FAKE = Path(__file__).resolve().parent / "fake_agent.py"
 sys.path.insert(0, str(CREW.parent))
 import crew  # noqa: E402
 
+os.environ["CREW_NO_BACKGROUND"] = "1"  # no detached model-list refreshes from test runs
+
 
 def git(cwd, *args):
     subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
@@ -383,7 +385,7 @@ class TestPreambleAndDefaults(unittest.TestCase):
     def test_fast_role_defaults(self):
         cfg = crew.read_json(crew.DEFAULT_CONFIG)
         cfg["model_refresh_hours"] = 0  # don't ask the real CLIs what they offer
-        self.assertEqual(cfg["agents"]["claude-fast"], "claude:claude-haiku-5-5@medium")
+        self.assertEqual(cfg["agents"]["claude-fast"], "haiku@medium")
         for role in ("implement-light", "light"):
             self.assertEqual(cfg["roles"][role]["agent"][0], "claude-fast", role)
         # Light builds go to GPT-6.1 Terra (Codex's mid tier) rather than Luna.

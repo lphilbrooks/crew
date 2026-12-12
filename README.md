@@ -333,18 +333,18 @@ you (or your agent) can name one without knowing each CLI's model ids:
 
 | Name | CLI | Efforts (default first) | Good for |
 |---|---|---|---|
-| `hydrogen` | agy | medium, low, high, xhigh | Gemini 4 Hydrogen (succeeded 3.8 Flash): fast research with Google Search, light builds |
-| `neon` | agy | high, low, medium, xhigh | Gemini 4 Neon (Nov 2026), between Hydrogen and Carbon: coding, reasoning, reviews; paid Pro and Ultra |
-| `carbon` | agy | high, low, medium | Gemini 4 Carbon, Google's strongest: hardest reasoning and reviews; in agy on Google AI Ultra and Enterprise plans |
+| `hydrogen` | agy | medium, low, high, xhigh | newest Gemini Hydrogen (now 4; succeeded Flash): fast research with Google Search, light builds |
+| `neon` | agy | high, low, medium, xhigh | newest Gemini Neon (now 4), between Hydrogen and Carbon: coding, reasoning, reviews; paid Pro and Ultra |
+| `carbon` | agy | high, low, medium | newest Gemini Carbon (now 4), Google's strongest: hardest reasoning and reviews; in agy on Google AI Ultra and Enterprise plans |
 | `carbon-api` | api | high, low, medium | Gemini 4 Carbon through the Gemini API (paid `GEMINI_API_KEY`), read-only, no tools |
-| `agy-opus`, `agy-sonnet` | agy | high, low, medium | Claude through agy: saves the Claude plan, but it is still Claude |
-| `sol` | codex | high, low, medium, xhigh, max, ultra | GPT-6.2 Sol (Dec 2026): reviews and harder builds |
-| `astra` | codex | high, low, medium, xhigh, max, ultra, persistent | GPT-6.3 Astra, OpenAI's most capable: frontier reasoning, slower and dearer (codex 0.177+) |
-| `terra` | codex | medium, low, high, xhigh, max, ultra | GPT-6.1 Terra, the mid tier: about 3x faster than Sol; light builds |
-| `luna` | codex | medium, low, high, xhigh, max | GPT-6 Luna: fastest, cheapest; lookups and summaries |
+| `agy-opus`, `agy-sonnet` | agy | high, low, medium | newest Claude Opus or Sonnet through agy: saves the Claude plan, but it is still Claude |
+| `sol` | codex | high, low, medium, xhigh, max, ultra | newest Sol (now GPT-6.2): reviews and harder builds |
+| `astra` | codex | high, low, medium, xhigh, max, ultra, persistent | newest Astra (now GPT-6.3), OpenAI's most capable: frontier reasoning, slower and dearer |
+| `terra` | codex | medium, low, high, xhigh, max, ultra | newest Terra (now GPT-6.1), the mid tier: about 3x faster than Sol; light builds |
+| `luna` | codex | medium, low, high, xhigh, max | newest Luna (now GPT-6): fastest, cheapest; lookups and summaries |
 | `sol-6.1`, `astra-6.2`, `astra-6`, `sol-6`, `sol-5.6`, `terra-5.6`, `luna-5.6` | codex | as above | older generations (5.6 Sol and Terra retire 23 Dec 2026) |
-| `opus`, `sonnet`, `fable`, `fable-5.1` | claude | high, low, medium, xhigh, max | Claude models; `fable` is Fable 5.2 (Nov 2026), `fable-5.1` the previous one |
-| `haiku` | claude | medium, low, high, xhigh, max | cheap Claude research and summaries |
+| `opus`, `sonnet`, `fable`, `fable-5.1` | claude | high, low, medium, xhigh, max | newest Claude Opus, Sonnet and Fable (now 5.5, 5.5 and 5.2); `fable-5.1` the previous Fable |
+| `haiku` | claude | medium, low, high, xhigh, max | newest Claude Haiku: cheap research and summaries |
 
 Write `--agent neon@medium`, or `--agent "gemini neon" --effort medium`; plain names
 such as `flash` (now Hydrogen), `codex` or `opus via agy` work too. An effort a model doesn't take is refused.
@@ -363,14 +363,21 @@ It changes nothing and prints what to look at. The `model-watch` GitHub workflow
 keeps one issue open with the report, closing it once the list is current. Models left out on
 purpose go in `tools/model_watch_ignore.json`.
 
-*What this machine can run* (every run): crew checks its list against what each CLI offers: codex's own
-model cache, and `agy models`, asked again once a day (`model_refresh_hours`, 0 turns it off) and
-kept in `~/.crew/models-live.json`. A role skips a model its CLI has dropped and tries the next
-candidate; a model codex marks as retiring runs as the successor codex names. The run's note says
-which. When agy's list changes, crew prints what was added or removed, and
-`crew.py models --changes` reports changes across every source. A failed answer, or one asked
-from inside a sandbox, never replaces a good list. New models still need a catalogue entry to be
-used by name.
+*What this machine can run* (every run): names such as `sol`, `astra`, `opus`, `fable`,
+`carbon` and `neon` carry a `"follow"` pattern (`gpt-{version}-sol`) and resolve to the newest
+version the CLI offers: codex's own model cache, crew's copy of `agy models`, and models.dev
+(`models_dev_url`) as the fallback where a CLI has no list, which for Claude is always. Aliases and
+roles use these names, so new versions need no edit. Exact ids work as names too
+(`--agent gpt-6.2-sol@low`, `gemini-4-neon-high`, `claude-fable-5-1`).
+
+The lists are kept in `~/.crew/models-live.json`. Once a day (`model_refresh_hours`, 0 turns
+following and the checks off) a detached background process refreshes them, so a run only reads
+files and never waits. `doctor` and `models` refresh in the foreground. A failed answer, or one
+asked from inside a sandbox, never replaces a good list. Codex names move on only once crew has
+recorded a codex CLI from the same release as its model list (an older CLI refuses newer models).
+A role skips a model its CLI has dropped and tries the next candidate; a model codex marks as
+retiring runs as its named successor. The run's note says which. models.dev never counts as proof
+that a CLI has dropped a model.
 
 **Roles.** Each role tries agents in order:
 
@@ -477,6 +484,18 @@ macOS, and checks the skill against the
 [Agent Skills specification](https://agentskills.io/specification).
 
 ## Changes
+
+**1.10.0**
+- Model names follow the newest version: `sol`, `astra`, `luna`, `terra`, `opus`, `sonnet`,
+  `haiku`, `fable`, `hydrogen`, `neon`, `carbon`, `agy-opus` and `agy-sonnet` resolve to the newest
+  matching model each CLI offers, so aliases and roles (now written as names, e.g.
+  `codex-strong` = `sol@high`) pick up new versions without an edit. Versioned names (`sol-6.1`,
+  `fable-5.1`, ...) still pin a version.
+- Exact model ids work as names, from the cached lists: `gpt-6.2-sol@low`, `gemini-4-neon-high`,
+  `gemini-4-neon@low`, `claude-fable-5-1`.
+- models.dev is the fallback list where a CLI gives none (Claude always).
+- Model lists refresh in a detached background process; runs only read files.
+- `model_watch.py` no longer reports new versions of followed families.
 
 **1.9.0** (merges the GitHub-only 1.8.0 into the Dellmine/desktop line)
 - From the GitHub 1.8.0: `fable` (and `claude-frontier`) is Fable 5.2, with `fable-5.1` for the old

@@ -102,6 +102,20 @@ class ModelWatch(unittest.TestCase):
         self.assertIn("gemini-4-neon", known["agy"])
         self.assertIn("gemini-4-carbon", known["agy"])
 
+    def test_followed_families_are_not_reported(self):
+        cfg = json.loads(json.dumps(CFG))
+        cfg["models"]["sol"]["follow"] = "gpt-{version}-sol"
+        cfg["models"]["fable"]["follow"] = "claude-fable-{version}"
+        cfg["models"]["hydrogen"]["follow"] = "gemini-{version}-hydrogen"
+        cfg["models"]["neon"] = {"backend": "agy", "model": "gemini-3-neon-{effort}", "follow": "gemini-{version}-neon"}
+        found = model_watch.report(cfg, {"codex": json.dumps(CODEX), "agy": AGY,
+                                         "models_dev": json.dumps(MODELS_DEV)}, {})
+        self.assertFalse(any("gpt-6.2-sol" in f for f in found["codex"]))  # sol follows it
+        self.assertIn("no longer listed by Codex: `gpt-5-old`", found["codex"])  # unfollowed: still reported
+        self.assertEqual(found["claude"], [])
+        self.assertFalse(any("Neon" in f for f in found["agy"]))
+        self.assertFalse(any("neon" in f for f in found["gemini"]))
+
 
 if __name__ == "__main__":
     unittest.main()
