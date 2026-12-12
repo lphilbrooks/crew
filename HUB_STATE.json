@@ -2,11 +2,11 @@
   "schema_version": 1,
   "project": "crew",
   "status": "active",
-  "now": "Source updated to 1.7.0 on 13 November with current Codex model routes. Changes belong in skills-dev and deploy through chezmoi.",
-  "next": "Verify publishing consistency and address runner issues only in a scoped development task.",
-  "updated_at": "2026-11-14T18:27:27Z",
+  "now": "1.9.0 published 2026-12-12 (desktop, chezmoi, dellmine, GitHub): current models (GPT-6.2 Sol, 6.3 Astra, Fable 5.2, Gemini 4 Neon/Carbon), live model checks against codex cache and agy models, nvm install discovery, sandbox-aware doctor, GitHub model-watch merged into the canonical line.",
+  "next": "Watch the GitHub model-watch issue; when it reopens, update config.default.json, SKILL.md, README and tests, then publish with publish-skill.ps1 crew.",
+  "updated_at": "2026-12-12T14:24:57Z",
   "task_authority": "hub",
   "sources": {
-    "skills/crew/SKILL.md": "d5b8b3bece6bb667ca1f0d8d1bcec5c066d763e4506853c11ab21eb11fefa0b8"
+    "skills/crew/SKILL.md": "d4df403c25a46f70460766242818869e25ae29e4baeb205e4c5aa8d119d13c6b"
   }
 }
