@@ -610,6 +610,27 @@ def codex_models(hidden: bool = False):
             if isinstance(m, dict) and (hidden or m.get("visibility", "list") == "list")]
 
 
+def _version(text):
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def codex_cli_behind(version_line: str):
+    """A warning when the codex CLI crew runs is older than the codex that wrote the model cache
+    (another install, or the desktop app's). That cache can then list models the CLI can't run:
+    codex 0.163 refused GPT-6.2 Sol, which a 0.177 cache listed."""
+    try:
+        cache = read_json(codex_home() / "models_cache.json")
+    except (OSError, ValueError):
+        return None
+    cli, wrote = _version(version_line), _version(str(cache.get("client_version") or ""))
+    if cli and wrote and cli < wrote:
+        return (f"this codex is {'.'.join(map(str, cli))}, but its model list came from codex "
+                f"{'.'.join(map(str, wrote))}; newer models in it may be refused. Update codex "
+                "(npm i -g @openai/codex@latest)")
+    return None
+
+
 def codex_upgrades() -> dict:
     """Successors codex names for retiring models: {old id: new id}."""
     out = {}
@@ -2657,6 +2678,9 @@ def cmd_doctor(args) -> int:
                 report(None, "codex commands", "this process runs in Windows session 0 (service/remote), where codex's "
                        "elevated sandbox cannot start commands (\"timed out connecting runner pipe\"). "
                        "Codex can still answer, but not run commands, until you run from a desktop session")
+            stale = codex_cli_behind(version)
+            if stale:
+                report(None, "codex version", stale)
             known = {m.get("slug") for m in codex_models(hidden=True) or []}
             upgrades = codex_upgrades()
             for name, r in (cfg.get("roles") or {}).items():

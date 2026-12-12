@@ -30,7 +30,14 @@ class Naming(unittest.TestCase):
             "gemini flash medium": "agy:gemini-4-hydrogen-medium",
             "Gemini Flash low effort": "agy:gemini-4-hydrogen-low",
             "flash": "agy:gemini-4-hydrogen-medium",
-            "neon": "agy:gemini-4-neon-medium",
+            "neon": "agy:gemini-4-neon-high",
+            "neon@low": "agy:gemini-4-neon-low",
+            "carbon via agy": "agy:gemini-4-carbon-high",
+            "fable": "claude:claude-fable-5-2@high",
+            "claude fable medium": "claude:claude-fable-5-2@medium",
+            "claude-fable-5-1": "claude:claude-fable-5-1@high",
+            "gpt-6-astra": "codex:gpt-6-astra@high",
+            "astra@persistent": "codex:gpt-6.3-astra@persistent",
             "gemini neon xhigh": "agy:gemini-4-neon-xhigh",
             "hydrogen": "agy:gemini-4-hydrogen-medium",
             "gemini": "agy:gemini-4-hydrogen-medium",
@@ -63,6 +70,8 @@ class Naming(unittest.TestCase):
         self.assertEqual(self.spec("google-cheap"), "agy:gemini-4-hydrogen-low")
         self.assertEqual(self.spec("google-strong"), "agy:gemini-4-carbon-high")
         self.assertEqual(self.spec("codex-strong"), "codex:gpt-6.2-sol@high")
+        self.assertEqual(self.spec("google-neon"), "agy:gemini-4-neon-high")
+        self.assertEqual(self.spec("claude-frontier"), "claude:claude-fable-5-2@high")
 
     def test_unknown_effort_refused(self):
         with self.assertRaises(crew.CrewError) as e:
@@ -262,6 +271,20 @@ class LiveModels(unittest.TestCase):
         spec, _, note = crew.choose_agent(self.cfg, "agy:gemini-9-made-up-high", explicit=True)
         self.assertEqual(spec["model"], "gemini-9-made-up-high")
         self.assertIn("trying the first anyway", note)
+
+
+class CodexVersion(unittest.TestCase):
+    def test_older_cli_than_model_cache_is_flagged(self):
+        tmp = tempfile.TemporaryDirectory()
+        (Path(tmp.name) / "models_cache.json").write_text(json.dumps({"client_version": "0.177.3", "models": []}))
+        saved, crew.codex_home = crew.codex_home, (lambda: Path(tmp.name))
+        try:
+            self.assertIn("0.177.3", crew.codex_cli_behind("codex-cli 0.163.0"))
+            self.assertIsNone(crew.codex_cli_behind("codex-cli 0.177.3"))
+            self.assertIsNone(crew.codex_cli_behind("something odd"))
+        finally:
+            crew.codex_home = saved
+            tmp.cleanup()
 
 
 class FindsUnlistedInstalls(unittest.TestCase):

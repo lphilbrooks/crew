@@ -1,0 +1,20 @@
+{
+  "_doc": "Model ids tools/model_watch.py should stop reporting, because crew leaves them out on purpose. gemini-4-argon and gemini-3.8-flash: Antigravity's page still names them, but agy no longer offers them to Luke's plan (Dec 2026) and models.dev marks Argon deprecated.",
+  "codex": [
+    "gpt-5.5"
+  ],
+  "agy": [
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+    "gemini-3.1-pro",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+    "gemini-4-argon",
+    "gemini-3.8-flash"
+  ],
+  "claude": [],
+  "gemini": [
+    "gemini-4-argon",
+    "gemini-3.8-flash"
+  ]
+}

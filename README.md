@@ -334,16 +334,16 @@ you (or your agent) can name one without knowing each CLI's model ids:
 | Name | CLI | Efforts (default first) | Good for |
 |---|---|---|---|
 | `hydrogen` | agy | medium, low, high, xhigh | Gemini 4 Hydrogen (succeeded 3.8 Flash): fast research with Google Search, light builds |
-| `neon` | agy | medium, low, high, xhigh | Gemini 4 Neon (Nov 2026), between Hydrogen and Carbon: coding, reasoning, reviews |
-| `carbon` | agy | high, low, medium | Gemini 4 Carbon, Google's strongest: hardest reasoning and reviews; its own quota |
+| `neon` | agy | high, low, medium, xhigh | Gemini 4 Neon (Nov 2026), between Hydrogen and Carbon: coding, reasoning, reviews; paid Pro and Ultra |
+| `carbon` | agy | high, low, medium | Gemini 4 Carbon, Google's strongest: hardest reasoning and reviews; in agy on Google AI Ultra and Enterprise plans |
 | `carbon-api` | api | high, low, medium | Gemini 4 Carbon through the Gemini API (paid `GEMINI_API_KEY`), read-only, no tools |
 | `agy-opus`, `agy-sonnet` | agy | high, low, medium | Claude through agy: saves the Claude plan, but it is still Claude |
 | `sol` | codex | high, low, medium, xhigh, max, ultra | GPT-6.2 Sol (Dec 2026): reviews and harder builds |
-| `astra` | codex | high, low, medium, xhigh, max, ultra | GPT-6.3 Astra, OpenAI's most capable: frontier reasoning, slower and dearer |
+| `astra` | codex | high, low, medium, xhigh, max, ultra, persistent | GPT-6.3 Astra, OpenAI's most capable: frontier reasoning, slower and dearer (codex 0.177+) |
 | `terra` | codex | medium, low, high, xhigh, max, ultra | GPT-6.1 Terra, the mid tier: about 3x faster than Sol; light builds |
 | `luna` | codex | medium, low, high, xhigh, max | GPT-6 Luna: fastest, cheapest; lookups and summaries |
 | `sol-6.1`, `astra-6.2`, `astra-6`, `sol-6`, `sol-5.6`, `terra-5.6`, `luna-5.6` | codex | as above | older generations (5.6 Sol and Terra retire 23 Dec 2026) |
-| `opus`, `sonnet`, `fable` | claude | high, low, medium, xhigh, max | Claude models |
+| `opus`, `sonnet`, `fable`, `fable-5.1` | claude | high, low, medium, xhigh, max | Claude models; `fable` is Fable 5.2 (Nov 2026), `fable-5.1` the previous one |
 | `haiku` | claude | medium, low, high, xhigh, max | cheap Claude research and summaries |
 
 Write `--agent neon@medium`, or `--agent "gemini neon" --effort medium`; plain names
@@ -353,7 +353,17 @@ prints the list, the other names it understands, and which models your installed
 lack. Add your own under `"models"` in `~/.crew/config.json`; anything else still works as
 `backend:model@effort`, e.g. `agy:gemini-4-hydrogen-high`.
 
-**Keeping the list current.** crew checks its list against what each CLI offers: codex's own
+**Keeping the list current.** Two checks, for two different questions.
+
+*What exists* (for whoever maintains crew): `python tools/model_watch.py` compares the built-in
+list with public sources that need no account: Codex's bundled model list in the openai/codex
+repository (ids and efforts), Antigravity's [models page](https://antigravity.google/docs/models)
+(names and removal dates) and [models.dev](https://models.dev) (new Anthropic and Google models).
+It changes nothing and prints what to look at. The `model-watch` GitHub workflow runs it daily and
+keeps one issue open with the report, closing it once the list is current. Models left out on
+purpose go in `tools/model_watch_ignore.json`.
+
+*What this machine can run* (every run): crew checks its list against what each CLI offers: codex's own
 model cache, and `agy models`, asked again once a day (`model_refresh_hours`, 0 turns it off) and
 kept in `~/.crew/models-live.json`. A role skips a model its CLI has dropped and tries the next
 candidate; a model codex marks as retiring runs as the successor codex names. The run's note says
@@ -468,7 +478,10 @@ macOS, and checks the skill against the
 
 ## Changes
 
-**1.8.0**
+**1.9.0** (merges the GitHub-only 1.8.0 into the Dellmine/desktop line)
+- From the GitHub 1.8.0: `fable` (and `claude-frontier`) is Fable 5.2, with `fable-5.1` for the old
+  one; `google-neon` alias; `tools/model_watch.py` and the daily `model-watch` workflow. That commit
+  never reached the canonical copy, so installed crew stayed on 1.7.0 until now.
 - Current models: Codex `sol` is GPT-6.2 Sol and `astra` GPT-6.3 Astra (6.1 Sol, 6.2 Astra and 6
   Astra stay by name). agy now offers Gemini 4 Neon (`neon`, `google-balanced`) and Carbon (`carbon`,
   `google-strong`, `google-frontier`; the Gemini API route is `carbon-api`). agy dropped 3.8 Flash,
@@ -482,6 +495,9 @@ macOS, and checks the skill against the
 - `doctor` and `models` say when they run inside Claude Code's or Codex's sandbox, where logins and
   model lists are hidden, instead of reporting them missing. SKILL.md tells callers to run crew
   outside the sandbox, or as a `crew` command where one exists.
+- `doctor` warns when the codex CLI is older than the client that wrote codex's model list: the
+  list then names models (e.g. GPT-6.2 Sol) the CLI can't run yet.
+- 6.3 Astra takes Codex's new `persistent` effort.
 - A quota test no longer writes to the real `~/.crew/quota.json`.
 
 **1.7.0**
