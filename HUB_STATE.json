@@ -2,11 +2,11 @@
   "schema_version": 1,
   "project": "crew",
   "status": "active",
-  "now": "1.9.0 published 2026-12-12 (desktop, chezmoi, dellmine, GitHub): current models (GPT-6.2 Sol, 6.3 Astra, Fable 5.2, Gemini 4 Neon/Carbon), live model checks against codex cache and agy models, nvm install discovery, sandbox-aware doctor, GitHub model-watch merged into the canonical line.",
-  "next": "Watch the GitHub model-watch issue; when it reopens, update config.default.json, SKILL.md, README and tests, then publish with publish-skill.ps1 crew.",
-  "updated_at": "2026-12-12T14:24:57Z",
+  "now": "1.10.0 on dellmine crew.git and GitHub (2df2737): model names follow the newest version from CLI lists, models.dev fallback, exact ids as names, background list refresh. Not yet published via chezmoi: desktop was off; pacer P-0119 publishes it.",
+  "next": "P-0119: fast-forward desktop skills-dev main and run publish-skill.ps1 crew, then chezmoi apply on dellmine.",
+  "updated_at": "2026-12-12T23:57:14Z",
   "task_authority": "hub",
   "sources": {
-    "skills/crew/SKILL.md": "d4df403c25a46f70460766242818869e25ae29e4baeb205e4c5aa8d119d13c6b"
+    "skills/crew/SKILL.md": "60f55500e6d12116f7c0880764e862bcbf133bf3324c0c1664a01d6e9cc31639"
   }
 }
