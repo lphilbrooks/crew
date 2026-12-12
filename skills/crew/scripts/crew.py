@@ -327,9 +327,57 @@ def backend_cmd(cfg: dict, backend: str):
         return list(exe)
     name = os.path.expanduser(exe) if exe else backend
     found = name if Path(name).is_file() else shutil.which(name)
+    if not found and not exe:
+        return installed_elsewhere(backend)
     if found and IS_WIN and found.lower().endswith((".cmd", ".bat")):
         return windows_shim_target(found) or [found]
     return [found] if found else None
+
+
+def extra_bin_dirs() -> list:
+    """Folders where npm-style installs put CLIs that a non-interactive PATH often lacks: nvm
+    (only loaded by an interactive shell's rc file; its default version first, then the newest),
+    npm's global prefix and Windows' %APPDATA%\\npm."""
+    home = Path.home()
+    dirs = []
+    nvm = Path(os.environ.get("NVM_DIR") or home / ".nvm").expanduser()
+    versions = nvm / "versions" / "node"
+    if versions.is_dir():
+        def vkey(p):
+            return tuple(int(x) for x in re.findall(r"\d+", p.name)[:3])
+        found = sorted((p for p in versions.iterdir() if p.is_dir()), key=vkey, reverse=True)
+        try:
+            default = (nvm / "alias" / "default").read_text(encoding="utf-8").strip().lstrip("v")
+        except OSError:
+            default = ""
+        if default:
+            found.sort(key=lambda p: not p.name.lstrip("v").startswith(default))
+        dirs += [p / "bin" for p in found]
+    dirs += [home / ".npm-global" / "bin", home / ".bun" / "bin", home / ".local" / "bin"]
+    if IS_WIN and os.environ.get("APPDATA"):
+        dirs.append(Path(os.environ["APPDATA"]) / "npm")
+    return [d for d in dirs if d.is_dir()]
+
+
+def installed_elsewhere(name: str):
+    """argv prefix for a CLI that is installed but not on PATH, or None. A node script found
+    under nvm is run with the node beside it, since that node is not on PATH either."""
+    for d in extra_bin_dirs():
+        found = shutil.which(name, path=str(d))
+        if not found:
+            continue
+        if IS_WIN and found.lower().endswith((".cmd", ".bat")):
+            return windows_shim_target(found) or [found]
+        node = d / ("node.exe" if IS_WIN else "node")
+        try:
+            with open(found, "rb") as f:
+                head = f.readline(200)
+        except OSError:
+            head = b""
+        if head.startswith(b"#!") and b"node" in head and node.is_file():
+            return [str(node), found]
+        return [found]
+    return None
 
 
 def windows_shim_target(shim: str):
@@ -392,7 +440,7 @@ AGY_EFFORT_SUFFIX = re.compile(r"-(none|minimal|low|medium|high|xhigh|max)$")
 
 def quota_key(spec: dict) -> str:
     """Usage limits belong to whoever bills the request: the provider when there is one. agy's limits
-    are per model (Gemini 4 Argon has its own weekly quota, separate from Hydrogen and Flash), so a
+    are per model (each Gemini model has its own quota, e.g. Carbon apart from Hydrogen and Neon), so a
     limit on one agy model leaves the others available as fallbacks. The effort suffix is dropped."""
     provider = spec_provider(spec)
     if provider:
@@ -504,9 +552,22 @@ def candidates_for(cfg: dict, ref, caller=None, balance=False, quota=None, expli
     if not installed:
         raise CrewError(
             f"No installed backend for agent '{ref}' ({'; '.join(missing)}). Run `crew.py doctor`.")
-    if explicit:
-        return [(installed[0][0], installed[0][1], None)]
     notes = []
+    offered = live_models(cfg)
+    if offered:
+        checked = []
+        for s, c in installed:
+            spec, why = offered_check(cfg, s, offered)
+            if why:
+                notes.append(why)
+            if spec:
+                checked.append((spec, c))
+        if checked:
+            installed = checked
+        else:
+            notes.append("no candidate is in its CLI's current model list; trying the first anyway")
+    if explicit:
+        return [(installed[0][0], installed[0][1], "; ".join(notes) or None)]
     family = caller_family(caller)
     if family:
         others = [(s, c) for s, c in installed if model_family(s, cfg) != family]
@@ -538,13 +599,103 @@ def codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
 
 
-def codex_models():
-    """Models listed in codex's local cache, or None if the cache is missing."""
+def codex_models(hidden: bool = False):
+    """Models listed in codex's local cache, or None if the cache is missing. Codex refreshes the
+    cache itself. `hidden` adds models codex still runs but no longer lists (retiring ones)."""
     try:
         data = read_json(codex_home() / "models_cache.json")
     except (OSError, ValueError):
         return None
-    return [m for m in data.get("models") or [] if m.get("visibility", "list") == "list"]
+    return [m for m in data.get("models") or []
+            if isinstance(m, dict) and (hidden or m.get("visibility", "list") == "list")]
+
+
+def codex_upgrades() -> dict:
+    """Successors codex names for retiring models: {old id: new id}."""
+    out = {}
+    for m in codex_models(hidden=True) or []:
+        up = m.get("upgrade")
+        if isinstance(up, dict) and up.get("model") and m.get("slug"):
+            out[m["slug"]] = up["model"]
+    return out
+
+
+def in_sandbox():
+    """Which sandbox crew is running in, or None. Inside one crew can't read the agents' logins or
+    reach their model lists, so missing logins and empty lists say nothing about the real setup."""
+    if os.environ.get("SANDBOX_RUNTIME"):
+        return "Claude Code's sandbox"
+    if os.environ.get("CODEX_SANDBOX") or os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED"):
+        return "codex's sandbox"
+    return None
+
+
+SANDBOX_HINT = ("crew is running inside {box}, which hides the agents' logins and model lists. "
+                "Run it outside the sandbox (Claude Code: the `crew` command if sandbox.excludedCommands "
+                "lists it, else dangerouslyDisableSandbox; Codex: ask to run it unsandboxed)")
+
+MODELS_LIVE = CREW_HOME / "models-live.json"
+
+
+def live_models(cfg: dict, refresh: bool = False, quiet: bool = False) -> dict:
+    """Model ids each CLI offers now, as {backend: set}, for the backends that can say.
+
+    codex's list is its own cache (codex keeps it current). `agy models` is slow, so its answer is
+    kept in ~/.crew/models-live.json and asked again once it is older than model_refresh_hours
+    (default 24; 0 turns the check off). An empty or failed answer, or one asked from inside a
+    sandbox, never replaces a good list. A changed list is reported once, on stderr."""
+    hours = float(cfg.get("model_refresh_hours", 24) or 0)
+    if hours <= 0:
+        return {}
+    out = {}
+    cm = codex_models(hidden=True)
+    if cm and backend_cmd(cfg, "codex"):
+        out["codex"] = {str(m["slug"]) for m in cm if m.get("slug")}
+    try:
+        cache = read_json(MODELS_LIVE)
+    except (OSError, ValueError):
+        cache = {}
+    cache = cache if isinstance(cache, dict) else {}
+    lists = cache.get("lists") if isinstance(cache.get("lists"), dict) else {}
+    fetched = cache.get("fetched") if isinstance(cache.get("fetched"), dict) else {}
+    if backend_cmd(cfg, "agy"):
+        age = time.time() - (_num(fetched.get("agy")) or 0)
+        if (refresh or age > hours * 3600) and not in_sandbox():
+            am = agy_models(cfg)
+            if am:
+                new = sorted(m["slug"] for m in am)
+                old = lists.get("agy")
+                if isinstance(old, list) and old != new and not quiet:
+                    added, gone = sorted(set(new) - set(old)), sorted(set(old) - set(new))
+                    print("crew: agy's model list changed"
+                          + (f"; new: {', '.join(added)}" if added else "")
+                          + (f"; gone: {', '.join(gone)}" if gone else "")
+                          + ". Roles skip models agy no longer offers; `crew.py models` shows the rest.",
+                          file=sys.stderr)
+                lists["agy"], fetched["agy"] = new, time.time()
+                try:
+                    MODELS_LIVE.parent.mkdir(parents=True, exist_ok=True)
+                    write_json(MODELS_LIVE, {"lists": lists, "fetched": fetched})
+                except OSError:
+                    pass  # advisory, like quota
+        if isinstance(lists.get("agy"), list) and lists["agy"]:
+            out["agy"] = set(lists["agy"])
+    return out
+
+
+def offered_check(cfg: dict, spec: dict, offered: dict):
+    """(spec to run, note) for a spec checked against the live lists. A retiring codex model moves
+    to the successor codex names; a model the CLI no longer offers gives (None, why)."""
+    have = offered.get(spec["backend"])
+    if not have:
+        return spec, None
+    if spec["backend"] == "codex":
+        nxt = codex_upgrades().get(spec["model"])
+        if nxt and nxt in have:
+            return dict(spec, model=nxt), f"{spec['model']} is retiring; codex names {nxt} as its successor"
+    if spec.get("model") in have:
+        return spec, None
+    return None, f"{spec_str(spec)} is no longer offered by {spec['backend']}"
 
 
 def agy_models(cfg: dict):
@@ -1900,7 +2051,7 @@ def launch_task(cfg, args, role, role_cfg, spec, exe, cwd, scope, text, caller, 
     agy_fetch = backend == "agy" and scope["web"] and agy_fetch_allowed(cfg)
     bcfg = (cfg.get("backends") or {}).get(backend) or {}
     # agy can't run commands headless. When verify comes from the role (e.g. review falling back to
-    # Gemini Argon) rather than --access, run it read-only, as api agents do, instead of failing.
+    # Gemini Carbon) rather than --access, run it read-only, as api agents do, instead of failing.
     agy_read_only = backend == "agy" and scope["access"] == "verify" and not getattr(args, "access", None)
     if agy_read_only:
         scope = dict(scope, access="read")
@@ -2347,13 +2498,17 @@ def cmd_models(args) -> int:
         return 0
 
     print("\nChecked against the installed CLIs:")
+    box = in_sandbox()
+    if box:
+        print("  " + SANDBOX_HINT.format(box=box))
     offered = {}
-    cm = codex_models()
+    cm = codex_models(hidden=True)
     if cm is not None:
         offered["codex"] = {m.get("slug") for m in cm}
-    am = agy_models(cfg) if backend_cmd(cfg, "agy") else None
-    if am is not None:
-        offered["agy"] = {m["slug"] for m in am}
+    upgrades = codex_upgrades()
+    am = live_models(cfg, refresh=True).get("agy")
+    if am:
+        offered["agy"] = am
     for backend in ("codex", "claude", "agy"):
         if not backend_cmd(cfg, backend):
             print(f"  {backend}: not installed, so its models above can't be used")
@@ -2372,12 +2527,16 @@ def cmd_models(args) -> int:
             ids = ([render_model(entry, e)[0] for e in entry.get("efforts") or []]
                    if "{effort}" in entry["model"] else [entry["model"]])
             known.update(ids)
-            if not any(i in have for i in ids):
+            if backend == "codex" and entry["model"] in upgrades:
+                print(f"  codex: {key} ({entry['model']}) is retiring; runs use {upgrades[entry['model']]}, its successor")
+            elif not any(i in have for i in ids):
                 word = key.split("-")[-1]
                 alike = sorted(m for m in have if m and word in m)
                 print(f"  {backend}: {key} ({entry['model']}) is not offered by your {backend}"
                       + (f"; it offers {', '.join(alike)}: if that is the same model, set its id under"
                          f" models.{key}.model in ~/.crew/config.json" if alike else ""))
+        if backend == "codex":  # retiring models stay runnable but hidden; don't advertise them
+            have = {m.get("slug") for m in codex_models() or []}
         extra = sorted(m for m in have if m and m not in known)
         print(f"  {backend}: installed; offers {len(have)} model id(s)"
               + (f"; not in the list above (use {backend}:<id>): {', '.join(extra)}" if extra else ""))
@@ -2471,9 +2630,9 @@ def cmd_doctor(args) -> int:
         report(False, "runs dir", str(e))
     caller = detect_caller()
     report(True, "caller", caller or "not detected (fine when you run crew yourself)")
-    if os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED"):
-        report(None, "sandbox", "running inside codex's sandbox: crew needs to run outside it "
-               "(write ~/.crew, start agents that use the network). Approve running it unsandboxed.")
+    box = in_sandbox()
+    if box:
+        report(None, "sandbox", SANDBOX_HINT.format(box=box) + ". Login and model results below may be wrong.")
     for backend in known_backends(cfg):
         if backend == "api":
             continue
@@ -2498,10 +2657,15 @@ def cmd_doctor(args) -> int:
                 report(None, "codex commands", "this process runs in Windows session 0 (service/remote), where codex's "
                        "elevated sandbox cannot start commands (\"timed out connecting runner pipe\"). "
                        "Codex can still answer, but not run commands, until you run from a desktop session")
-            known = {m.get("slug") for m in codex_models() or []}
+            known = {m.get("slug") for m in codex_models(hidden=True) or []}
+            upgrades = codex_upgrades()
             for name, r in (cfg.get("roles") or {}).items():
                 for spec in expand_agent(cfg, r.get("agent")):
-                    if spec["backend"] == "codex" and known and spec["model"] not in known:
+                    if spec["backend"] != "codex" or not known:
+                        continue
+                    if spec["model"] in upgrades:
+                        report(None, f"role {name}", f"{spec['model']} is retiring; runs use {upgrades[spec['model']]}")
+                    elif spec["model"] not in known:
                         report(None, f"role {name}", f"model {spec['model']} is not in codex's model list (`crew.py models`)")
         if backend == "claude":
             try:
@@ -2532,7 +2696,10 @@ def cmd_doctor(args) -> int:
             report(fetch or None, "agy page fetching", "allowed" if fetch else
                    f"no {AGY_FETCH_RULE} allow rule, so research can search but not read pages. "
                    "Fix: `crew.py setup-agy-web` (edits agy settings, with a backup)")
-            known = {m["slug"] for m in agy_models(cfg) or []}
+            known = live_models(cfg, refresh=True).get("agy") or set()
+            report(True if known else None, "agy models",
+                   f"{len(known)} offered (checked again every {cfg.get('model_refresh_hours', 24)}h; "
+                   "roles skip models agy drops)" if known else "`agy models` gave no list")
             for name, r in (cfg.get("roles") or {}).items():
                 for spec in expand_agent(cfg, r.get("agent")):
                     if spec["backend"] == "agy" and known and spec["model"] not in known:

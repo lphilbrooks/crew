@@ -30,9 +30,9 @@ Turn your coding agent into a team lead that can hand work to agents from other 
 
 | Job | Role | Goes to, when Claude Code is in charge |
 |---|---|---|
-| Review a diff (uncommitted, a commit, or a branch) | `review` | Codex gpt-6.1-sol, which can build and run tests |
-| Second opinion on a plan, claim or finding | `check` | Codex gpt-6.1-sol |
-| Bounded implementation; it edits files but never commits | `build` (or `implement`) | Codex gpt-6.1-sol |
+| Review a diff (uncommitted, a commit, or a branch) | `review` | Codex gpt-6.2-sol, which can build and run tests |
+| Second opinion on a plan, claim or finding | `check` | Codex gpt-6.2-sol |
+| Bounded implementation; it edits files but never commits | `build` (or `implement`) | Codex gpt-6.2-sol |
 | Boilerplate, fixtures, scaffolding | `build-light` (or `implement-light`) | Claude Haiku 5.5, then Codex gpt-6.1-terra |
 | Web research and version lookups, with sources | `research` | Gemini 4 Hydrogen, with Google Search built in |
 | Summaries of files or logs, drafting text | `light` | Gemini 4 Hydrogen |
@@ -294,7 +294,7 @@ Useful flags:
 | `--access read\|verify\|write` | file access for this task |
 | `--web` / `--no-web` | allow or block web search |
 | `--network` / `--no-network` | allow or block network for commands |
-| `--agent <model>` | use a named model, e.g. `gemini-flash@medium`, `sol@high`, or a spec like `codex:gpt-6.1-sol@high` or `opencode:openrouter/<model>` |
+| `--agent <model>` | use a named model, e.g. `gemini-flash@medium`, `sol@high`, or a spec like `codex:gpt-6.2-sol@high` or `opencode:openrouter/<model>` |
 | `--effort` | set the reasoning effort; refused if the model doesn't take it |
 | `--caller codex\|claude\|agy\|opencode:<model>` | say who's calling, so crew skips that model family |
 | `--panel [N]` | send the task to N agents (default 2) from different model families, to compare |
@@ -321,8 +321,8 @@ afterwards. Details: [`permissions.md`](skills/crew/references/permissions.md).
 Models live in config, not code.
 - The defaults are in [`assets/config.default.json`](skills/crew/assets/config.default.json).
 - Your overrides go in `~/.crew/config.json`.
-- An agent is written `backend[+provider]:model@effort`, e.g. `codex:gpt-6.1-sol@high`,
-  `claude:claude-opus-5-5@high`, `agy:gemini-3.8-flash-medium`, `opencode:openrouter/<model>`,
+- An agent is written `backend[+provider]:model@effort`, e.g. `codex:gpt-6.2-sol@high`,
+  `claude:claude-opus-5-5@high`, `agy:gemini-4-hydrogen-medium`, `opencode:openrouter/<model>`,
   `api:groq/<model>` or `claude+openrouter:<model>`.
 - The defaults use only Codex, Claude and agy. Add others to a role with `set-agent` and
   `set-role`; crew doesn't ship model ids for other providers, because their catalogues change
@@ -333,36 +333,44 @@ you (or your agent) can name one without knowing each CLI's model ids:
 
 | Name | CLI | Efforts (default first) | Good for |
 |---|---|---|---|
-| `hydrogen` | agy | medium, low, high, xhigh | Gemini 4 Hydrogen (Nov 2026, succeeds 3.8 Flash): fast research with Google Search, light builds |
-| `gemini-flash` | agy | medium, low, high | Gemini 3.8 Flash: cheapest; fallback when Hydrogen is limited |
-| `argon` | agy | medium, low, high | Gemini 4 Argon (replaced Gemini Pro): hard reasoning and reviews; its own weekly quota |
-| `carbon` | api | high, low, medium | Gemini 4 Carbon, Google's strongest: Gemini API only (paid `GEMINI_API_KEY`), read-only, no tools |
+| `hydrogen` | agy | medium, low, high, xhigh | Gemini 4 Hydrogen (succeeded 3.8 Flash): fast research with Google Search, light builds |
+| `neon` | agy | medium, low, high, xhigh | Gemini 4 Neon (Nov 2026), between Hydrogen and Carbon: coding, reasoning, reviews |
+| `carbon` | agy | high, low, medium | Gemini 4 Carbon, Google's strongest: hardest reasoning and reviews; its own quota |
+| `carbon-api` | api | high, low, medium | Gemini 4 Carbon through the Gemini API (paid `GEMINI_API_KEY`), read-only, no tools |
 | `agy-opus`, `agy-sonnet` | agy | high, low, medium | Claude through agy: saves the Claude plan, but it is still Claude |
-| `gpt-oss` | agy | (one setting) | OpenAI's open-weight 120B model |
-| `sol` | codex | high, low, medium, xhigh, max, ultra | GPT-6.1 Sol: reviews and harder builds |
-| `astra` | codex | high, low, medium, xhigh, max, ultra | GPT-6 Astra: frontier reasoning, slower and dearer |
+| `sol` | codex | high, low, medium, xhigh, max, ultra | GPT-6.2 Sol (Dec 2026): reviews and harder builds |
+| `astra` | codex | high, low, medium, xhigh, max, ultra | GPT-6.3 Astra, OpenAI's most capable: frontier reasoning, slower and dearer |
 | `terra` | codex | medium, low, high, xhigh, max, ultra | GPT-6.1 Terra, the mid tier: about 3x faster than Sol; light builds |
 | `luna` | codex | medium, low, high, xhigh, max | GPT-6 Luna: fastest, cheapest; lookups and summaries |
-| `sol-6`, `sol-5.6`, `terra-5.6`, `luna-5.6` | codex | as above | older generations |
+| `sol-6.1`, `astra-6.2`, `astra-6`, `sol-6`, `sol-5.6`, `terra-5.6`, `luna-5.6` | codex | as above | older generations (5.6 Sol and Terra retire 23 Dec 2026) |
 | `opus`, `sonnet`, `fable` | claude | high, low, medium, xhigh, max | Claude models |
 | `haiku` | claude | medium, low, high, xhigh, max | cheap Claude research and summaries |
 
-Write `--agent gemini-flash@medium`, or `--agent "gemini flash" --effort medium`; plain names
-such as `flash`, `codex` or `opus via agy` work too. An effort a model doesn't take is refused.
-For agy, crew puts the effort into the model id (`gemini-3.8-flash-medium`). `crew.py models`
+Write `--agent neon@medium`, or `--agent "gemini neon" --effort medium`; plain names
+such as `flash` (now Hydrogen), `codex` or `opus via agy` work too. An effort a model doesn't take is refused.
+For agy, crew puts the effort into the model id (`gemini-4-neon-medium`). `crew.py models`
 prints the list, the other names it understands, and which models your installed CLIs offer or
 lack. Add your own under `"models"` in `~/.crew/config.json`; anything else still works as
 `backend:model@effort`, e.g. `agy:gemini-4-hydrogen-high`.
+
+**Keeping the list current.** crew checks its list against what each CLI offers: codex's own
+model cache, and `agy models`, asked again once a day (`model_refresh_hours`, 0 turns it off) and
+kept in `~/.crew/models-live.json`. A role skips a model its CLI has dropped and tries the next
+candidate; a model codex marks as retiring runs as the successor codex names. The run's note says
+which. When agy's list changes, crew prints what was added or removed, and
+`crew.py models --changes` reports changes across every source. A failed answer, or one asked
+from inside a sandbox, never replaces a good list. New models still need a catalogue entry to be
+used by name.
 
 **Roles.** Each role tries agents in order:
 
 | Role | Tries, in order | Default scope |
 |---|---|---|
-| review | Codex gpt-6.1-sol (high), Claude Opus, Gemini 4 Argon (high) | verify |
+| review | Codex gpt-6.2-sol (high), Claude Opus, Gemini 4 Carbon (high) | verify |
 | check | same | verify |
-| build (implement) | Codex gpt-6.1-sol (medium), Claude Sonnet, Gemini 4 Hydrogen | write |
+| build (implement) | Codex gpt-6.2-sol (medium), Claude Sonnet, Gemini 4 Hydrogen | write |
 | build-light (implement-light) | Claude Haiku 5.5, Codex gpt-6.1-terra, Gemini 4 Hydrogen | write |
-| research | Gemini 4 Hydrogen (medium), then Gemini 3.8 Flash, then Claude Haiku 5.5, then Codex gpt-6-luna | read + web |
+| research | Gemini 4 Hydrogen (medium), then Gemini 4 Neon, then Claude Haiku 5.5, then Codex gpt-6-luna | read + web |
 | light | Claude Haiku 5.5, then Gemini 4 Hydrogen, then Codex gpt-6-luna | read |
 
 crew skips the caller's own model family, so from Claude Code the last three roles go to Codex or
@@ -376,7 +384,7 @@ Change them from the command line:
 
 ```sh
 crew.py models                                          # models by name, and what your CLIs offer
-crew.py set-agent codex-strong codex:gpt-6-astra@high   # change what an alias points to
+crew.py set-agent codex-strong codex:gpt-6.3-astra@high # change what an alias points to
 crew.py set-role review --agent claude-strong codex-strong
 crew.py set-agent cheap-research opencode:openrouter/<model> claude-fast
 crew.py set-role research --agent cheap-research codex-fast google-fast
@@ -459,6 +467,22 @@ macOS, and checks the skill against the
 [Agent Skills specification](https://agentskills.io/specification).
 
 ## Changes
+
+**1.8.0**
+- Current models: Codex `sol` is GPT-6.2 Sol and `astra` GPT-6.3 Astra (6.1 Sol, 6.2 Astra and 6
+  Astra stay by name). agy now offers Gemini 4 Neon (`neon`, `google-balanced`) and Carbon (`carbon`,
+  `google-strong`, `google-frontier`; the Gemini API route is `carbon-api`). agy dropped 3.8 Flash,
+  4 Argon and gpt-oss, so they are gone; `flash` and `gemini flash` now mean Hydrogen, research
+  falls back to Neon, and review and check fall back to Carbon.
+- crew checks roles against what the CLIs offer (codex's cache, `agy models` once a day), skips
+  models a CLI has dropped, runs retiring codex models as their named successor, and prints agy
+  list changes. See "Keeping the list current".
+- CLIs installed with nvm or npm but missing from a non-interactive PATH (agents, cron) are found
+  in nvm's folders, npm's global prefix and `%APPDATA%\npm`, and run with the node beside them.
+- `doctor` and `models` say when they run inside Claude Code's or Codex's sandbox, where logins and
+  model lists are hidden, instead of reporting them missing. SKILL.md tells callers to run crew
+  outside the sandbox, or as a `crew` command where one exists.
+- A quota test no longer writes to the real `~/.crew/quota.json`.
 
 **1.7.0**
 - Codex's current models are all listed: GPT-6.1 Terra (`terra`, the mid tier released in October)

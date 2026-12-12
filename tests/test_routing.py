@@ -28,7 +28,7 @@ def temp_dir():
 class Routing(unittest.TestCase):
     def setUp(self):
         self.tmp = temp_dir()
-        self.cfg = {"agents": {}}
+        self.cfg = {"agents": {}, "model_refresh_hours": 0}
         self.saved_file = crew.QUOTA_FILE
         self.saved_cmd = crew.backend_cmd
         crew.QUOTA_FILE = Path(self.tmp.name) / "quota.json"
@@ -51,7 +51,7 @@ class TestFamily(unittest.TestCase):
         return crew.model_family(crew.parse_spec(text))
 
     def test_families(self):
-        self.assertEqual(self.fam("codex:gpt-6.1-sol@high"), "openai")
+        self.assertEqual(self.fam("codex:gpt-6.2-sol@high"), "openai")
         self.assertEqual(self.fam("claude:claude-opus-5-5"), "anthropic")
         self.assertEqual(self.fam("agy:claude-opus-5-5-high"), "anthropic")
         self.assertEqual(self.fam("agy:gpt-oss-120b-medium"), "openai")
@@ -256,8 +256,14 @@ class TestLimitText(unittest.TestCase):
         self.assertIsNone(crew.quota_score({"windows": {}, "limited_until": "later"}))
 
     def test_window_without_reset_expires(self):
-        crew.record_quota("claude", {"limit": {"used": 1.0, "resets_at": None}}, "test")
-        entry = crew.read_quota()["claude"]
+        tmp, saved = temp_dir(), crew.QUOTA_FILE
+        crew.QUOTA_FILE = Path(tmp.name) / "quota.json"  # never the real ~/.crew/quota.json
+        try:
+            crew.record_quota("claude", {"limit": {"used": 1.0, "resets_at": None}}, "test")
+            entry = crew.read_quota()["claude"]
+        finally:
+            crew.QUOTA_FILE = saved
+            tmp.cleanup()
         self.assertTrue(crew.quota_exhausted(entry))
         self.assertFalse(crew.quota_exhausted(entry, now=time.time() + 2 * 3600))
 

@@ -17,7 +17,7 @@ compatibility: >-
   installed and signed in, or an API key for a provider such as OpenRouter, with network access. Runs on Windows, macOS and Linux. Callable from Claude Code,
   Codex or any agent that loads SKILL.md skills and can run shell commands.
 metadata:
-  version: "1.7.0"
+  version: "1.8.0"
 ---
 
 # crew
@@ -29,7 +29,8 @@ parallel), then check the answers, follow up where needed, and combine the resul
 use crew when the user asks for it.
 
 The script is `scripts/crew.py` in this skill's folder (Python 3.9+). Run it with `python3`, or
-`python` on Windows. Below, `crew.py` means its full path.
+`python` on Windows. Below, `crew.py` means its full path. If a `crew` command is on PATH, use it
+instead: it runs the same script and is easier to let out of a sandbox.
 
 ## Before the first task
 
@@ -42,8 +43,12 @@ The script is `scripts/crew.py` in this skill's folder (Python 3.9+). Run it wit
    unless you name the agent with `--agent`. If a run fails because nothing suitable is installed,
    run `crew.py doctor` and show the user the output. `crew.py roles --caller <you>` shows every
    role at once. Don't change the user's config unless they ask.
-3. If your own shell runs in a sandbox (Codex does), ask the user to approve running crew outside
-   it. crew writes to `~/.crew` and starts agents that need the network and the user's logins.
+3. crew must run outside your own sandbox (Codex's, or Claude Code's when it is on): it writes to
+   `~/.crew` and starts agents that need the network and the user's logins. Inside one it can't see
+   those logins or the models each CLI offers, so a missing login, "0 models" or "not installed"
+   from a sandboxed run says nothing about the real setup; `doctor` and `models` say when they are
+   sandboxed. Claude Code: run it with the sandbox off (or as `crew` if `sandbox.excludedCommands`
+   lists it). Codex: ask the user to approve running it unsandboxed.
 
 ## Running a task
 
@@ -59,8 +64,8 @@ crew.py run --caller <you> --role <role> --cd <repo> --task-file <file> --wait  
 
 | Job | Command | Default model | Notes |
 |---|---|---|---|
-| Research | `--role research` | `hydrogen@medium` (Gemini 4 Hydrogen, Google Search built in; falls back to `gemini-flash`) | read + web. Run `crew.py setup-agy-web` once so agy can open pages, not only search |
-| Review | `--role review` | `sol@high` (Codex), then Opus, then `argon` | verify: can run tests (Argon via agy can't, so it reviews read-only). `--target uncommitted` (default), `commit:<sha>` or `base:<branch>` |
+| Research | `--role research` | `hydrogen@medium` (Gemini 4 Hydrogen, Google Search built in; falls back to `neon`) | read + web. Run `crew.py setup-agy-web` once so agy can open pages, not only search |
+| Review | `--role review` | `sol@high` (Codex), then Opus, then `carbon` | verify: can run tests (Carbon via agy can't, so it reviews read-only). `--target uncommitted` (default), `commit:<sha>` or `base:<branch>` |
 | Build | `--role build` | `sol@medium` (Codex) | write; never commits. agy can edit files but not run commands, so give it work you will test yourself |
 
 Other roles: `check` (second opinion on a plan or claim, can run tests), `build-light` (boilerplate,
@@ -72,23 +77,23 @@ the real setup.
 
 When the user names a model ("use gemini flash, medium effort"), pass it with `--agent`:
 `--agent gemini-flash@medium`, or `--agent "gemini flash" --effort medium`. Plain names work too
-(`gemini` for Hydrogen, `flash`, `codex`, `gemini pro` for Argon, `opus via agy`). A named model is always used, even from your own vendor.
+(`gemini` or `flash` for Hydrogen, `codex`, `gemini carbon`, `opus via agy`). A named model is always used, even from your own vendor.
 
 | Name | CLI | Efforts (default first) | Good for |
 |---|---|---|---|
-| `hydrogen` | agy | medium, low, high, xhigh | Gemini 4 Hydrogen (Nov 2026, succeeds 3.8 Flash): fast research with Google Search, light builds |
-| `gemini-flash` | agy | medium, low, high | Gemini 3.8 Flash: cheapest; fallback when Hydrogen is limited |
-| `argon` | agy | medium, low, high | Gemini 4 Argon (replaced Gemini Pro): hard reasoning and reviews; its own weekly quota |
-| `carbon` | api | high, low, medium | Gemini 4 Carbon, Google's strongest: Gemini API only (paid `GEMINI_API_KEY`), read-only, no tools |
+| `hydrogen` | agy | medium, low, high, xhigh | Gemini 4 Hydrogen (succeeded 3.8 Flash): fast research with Google Search, light builds |
+| `neon` | agy | medium, low, high, xhigh | Gemini 4 Neon (Nov 2026), between Hydrogen and Carbon: coding, reasoning, reviews |
+| `carbon` | agy | high, low, medium | Gemini 4 Carbon, Google's strongest: hardest reasoning and reviews; its own quota |
+| `carbon-api` | api | high, low, medium | Gemini 4 Carbon through the Gemini API (paid `GEMINI_API_KEY`), read-only, no tools |
 | `agy-opus`, `agy-sonnet` | agy | high, low, medium | Claude through agy: saves the Claude plan, but it is still Claude |
-| `gpt-oss` | agy | (one setting) | OpenAI's open-weight 120B model |
-| `sol` | codex | high, low, medium, xhigh, max, ultra | GPT-6.1 Sol: reviews and harder builds |
-| `astra` | codex | high, low, medium, xhigh, max, ultra | GPT-6 Astra: frontier reasoning, slower and dearer |
+| `sol` | codex | high, low, medium, xhigh, max, ultra | GPT-6.2 Sol (Dec 2026): reviews and harder builds |
+| `astra` | codex | high, low, medium, xhigh, max, ultra | GPT-6.3 Astra, OpenAI's most capable: frontier reasoning, slower and dearer |
+| `sol-6.1`, `astra-6.2`, `astra-6` | codex | high, low, medium, xhigh, max, ultra | previous Sol and Astra models |
 | `terra` | codex | medium, low, high, xhigh, max, ultra | GPT-6.1 Terra (Oct 2026), the mid tier: about 3x faster than Sol; light builds |
 | `luna` | codex | medium, low, high, xhigh, max | GPT-6 Luna: fastest, cheapest; lookups and summaries |
-| `sol-6` | codex | high, low, medium, xhigh, max, ultra | GPT-6 Sol, the previous Sol: use when 6.1 is limited |
-| `sol-5.6` | codex | high, low, medium, xhigh, max, ultra | GPT-5.6 Sol, older |
-| `terra-5.6` | codex | medium, low, high, xhigh, max, ultra | GPT-5.6 Terra, older |
+| `sol-6` | codex | high, low, medium, xhigh, max, ultra | GPT-6 Sol, older |
+| `sol-5.6` | codex | high, low, medium, xhigh, max, ultra | GPT-5.6 Sol, older; retires 23 Dec 2026 |
+| `terra-5.6` | codex | medium, low, high, xhigh, max, ultra | GPT-5.6 Terra, older; retires 23 Dec 2026 |
 | `luna-5.6` | codex | medium, low, high, xhigh, max | GPT-5.6 Luna, older |
 | `opus`, `sonnet`, `fable` | claude | high, low, medium, xhigh, max | Claude models |
 | `haiku` | claude | medium, low, high, xhigh, max | cheap Claude research and summaries |
@@ -97,6 +102,12 @@ When the user names a model ("use gemini flash, medium effort"), pass it with `-
 when the user asks. An effort the model doesn't take is refused with the list it does take. Any other model id works
 as `backend:model[@effort]`, e.g. `agy:gemini-4-hydrogen-high`. `crew.py models` prints this
 list, other names it understands, and which models the installed CLIs offer or lack.
+
+crew checks this list against what the CLIs offer: codex's own model cache, and `agy models`
+asked again once a day (`model_refresh_hours`). A role skips a model its CLI has dropped, and a
+model codex marks as retiring runs as the successor codex names; the run's note says so. When
+agy's list changes, crew prints what was added or removed. A new model still needs a catalogue
+entry (or a `backend:model` spec) before it can be used by name.
 
 ### Choose the scope every time
 
@@ -126,7 +137,7 @@ Other options:
 
 | Option | Does |
 |---|---|
-| `--agent <model>` | a model name from the table above, an alias, or `backend[+provider]:model[@effort]`, e.g. `codex:gpt-6.1-sol@high`, `opencode:openrouter/<model>`, `api:openrouter/<model>` or `claude+openrouter:<model>` (always honoured) |
+| `--agent <model>` | a model name from the table above, an alias, or `backend[+provider]:model[@effort]`, e.g. `codex:gpt-6.2-sol@high`, `opencode:openrouter/<model>`, `api:openrouter/<model>` or `claude+openrouter:<model>` (always honoured) |
 | `--effort` | override the reasoning effort |
 | `--model` | override only the model id, keeping the role's CLI |
 | `--view hidden\|tab` | hidden, or in a terminal tab |

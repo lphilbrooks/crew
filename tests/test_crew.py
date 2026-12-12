@@ -382,14 +382,15 @@ class TestPreambleAndDefaults(unittest.TestCase):
 
     def test_fast_role_defaults(self):
         cfg = crew.read_json(crew.DEFAULT_CONFIG)
+        cfg["model_refresh_hours"] = 0  # don't ask the real CLIs what they offer
         self.assertEqual(cfg["agents"]["claude-fast"], "claude:claude-haiku-5-5@medium")
         for role in ("implement-light", "light"):
             self.assertEqual(cfg["roles"][role]["agent"][0], "claude-fast", role)
         # Light builds go to GPT-6.1 Terra (Codex's mid tier) rather than Luna.
         self.assertEqual(cfg["roles"]["implement-light"]["agent"][1], "codex-light")
-        # Research goes to Gemini 4 Hydrogen first, for speed and its built-in Google Search; 3.8 Flash
-        # is the cheaper Google fallback when Hydrogen is limited.
-        self.assertEqual(cfg["roles"]["research"]["agent"][:3], ["google-fast", "google-cheap", "claude-fast"])
+        # Research goes to Gemini 4 Hydrogen first, for speed and its built-in Google Search; Neon,
+        # which has its own quota, is the Google fallback when Hydrogen is limited.
+        self.assertEqual(cfg["roles"]["research"]["agent"][:3], ["google-fast", "google-balanced", "claude-fast"])
         installed = lambda c, b: [b]  # noqa: E731
         saved, crew.backend_cmd = crew.backend_cmd, installed
         try:
